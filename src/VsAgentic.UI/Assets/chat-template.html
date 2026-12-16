@@ -990,14 +990,106 @@ function linkifyFilePaths(container) {
     }
 }
 
+// Showdown nests a list item only when it is indented 4 spaces past its
+// parent's marker, and it strips up to 4 spaces per level from an item's
+// lines. Claude indents a sub-item the CommonMark way, under its parent's
+// text: 2 spaces after "- ", 3 after "1. ". At 2 spaces a sub-item rendered
+// as a sibling of its parent. Showdown's disableForced4SpacesIndentedSublists
+// only moves that down a level: the third level then lands beside the second.
+//
+// So before showdown sees the text, re-indent every line inside a list to 4
+// spaces per level. Which item a line belongs to follows CommonMark: the
+// innermost open item whose text the line is indented at least as far as, or
+// the item whose paragraph it continues. A code fence moves with its item but
+// its lines are not read as markdown. A fence inside an item gets a blank line
+// before it, without which showdown renders the code inline. A blockquote is
+// re-indented on its own, without its "> " prefix.
+function indentListsForShowdown(text) {
+    function spaces(n) { return new Array(n + 1).join(' '); }
+    function leadingSpaces(s) { return s.length - s.replace(/^ +/, '').length; }
+    function expandLeadingTabs(s) {
+        var ws = /^[ \t]*/.exec(s)[0];
+        if (ws.indexOf('\t') < 0) return s;
+        var col = 0;
+        for (var k = 0; k < ws.length; k++) col = ws.charAt(k) === '\t' ? col + 4 - col % 4 : col + 1;
+        return spaces(col) + s.slice(ws.length);
+    }
+    // Move a line's indentation from column `from` to column `to`, keeping any
+    // indentation beyond `from`. A line indented less than `from` loses all of it.
+    function shiftLine(s, from, to) { return spaces(to) + s.slice(Math.min(from, leadingSpaces(s))); }
+
+    var lines = text.replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    // The open list items, innermost last: { from: the column its text starts
+    // at in the input, to: the column its sub-items and other lines get in the output }.
+    var items = [];
+    var fence = null;  // the open code fence: { marker: '```', from: column, to: column }
+    var prevBlank = true;
+    for (var i = 0; i < lines.length; i++) {
+        var line = expandLeadingTabs(lines[i]);
+        var indent = leadingSpaces(line);
+        if (fence) {
+            out.push(shiftLine(line, fence.from, fence.to));
+            var closer = /^ {0,3}(`{3,}|~{3,}) *$/.exec(line.slice(Math.min(fence.from, indent)));
+            if (closer && closer[1].charAt(0) === fence.marker.charAt(0) && closer[1].length >= fence.marker.length) {
+                fence = null;
+                prevBlank = true;  // no paragraph for the next line to continue
+            }
+            continue;
+        }
+        if (/^\s*$/.test(line)) {
+            out.push('');
+            prevBlank = true;
+            continue;
+        }
+        if (!items.length && indent <= 3 && line.charAt(indent) === '>') {
+            var quoted = [];
+            for (; i < lines.length && /^ {0,3}>/.test(lines[i]); i++) quoted.push(lines[i].replace(/^ {0,3}> ?/, ''));
+            i--;
+            indentListsForShowdown(quoted.join('\n')).split('\n').forEach(function (q) { out.push(q ? '> ' + q : '>'); });
+            prevBlank = false;
+            continue;
+        }
+        var isBreak = /^ {0,3}([-*_])(?: *\1){2,} *$/.test(line);
+        var marker = isBreak ? null : /^( *)([*+-]|\d{1,9}\.)( +|$)/.exec(line);
+        var top = items[items.length - 1];
+        // A line continuing the paragraph above it, inside an item, may be
+        // indented less than the item's text ("lazy continuation").
+        if (!marker && !isBreak && top && !prevBlank && indent < top.from && !/^ {0,3}(#|>|```|~~~|\|)/.test(line)) {
+            out.push(spaces(top.to) + line.slice(indent));
+            continue;
+        }
+        while (items.length && indent < items[items.length - 1].from) items.pop();
+        top = items[items.length - 1];
+        var to = top ? top.to : 0;
+        if (marker && (top || indent <= 3)) {
+            // Text starts 1-4 spaces after the marker; with more, the text is
+            // indented code and starts 1 space after it.
+            var gap = marker[3].length;
+            out.push(spaces(to) + line.slice(indent));
+            items.push({ from: indent + marker[2].length + (gap >= 1 && gap <= 4 ? gap : 1), to: to + 4 });
+        } else {
+            var from = top ? top.from : 0;
+            var opener = /^ {0,3}(`{3,}|~{3,})/.exec(line.slice(Math.min(from, indent)));
+            if (opener) {
+                if (top && !prevBlank) out.push('');
+                fence = { marker: opener[1], from: from, to: to };
+            }
+            out.push(shiftLine(line, from, to));
+        }
+        prevBlank = false;
+    }
+    return out.join('\n');
+}
+
 function renderMd(text) {
     if (!text) return '';
-    return converter.makeHtml(text);
+    return converter.makeHtml(indentListsForShowdown(text));
 }
 
 function renderUserMd(text) {
     if (!text) return '';
-    return userConverter.makeHtml(text);
+    return userConverter.makeHtml(indentListsForShowdown(text));
 }
 
 // Keep the markdown a block was rendered from, so the copy button can hand
