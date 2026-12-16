@@ -229,6 +229,12 @@ public class VsAgenticOptionsPage : DialogPage
     [DefaultValue(true)]
     public bool SuggestEditorContext { get; set; } = true;
 
+    [Category("Links")]
+    [DisplayName("Open web links in the default browser")]
+    [Description("True (default): a web link clicked in the chat (http, https or mailto) opens in your default browser or mail program, as a link in a PDF or Word document does. False: it opens in a separate window of the browser built into the chat, which has none of your browser's sign-ins, cookies or extensions. Applies to open chats as soon as you click OK.")]
+    [DefaultValue(true)]
+    public bool OpenWebLinksInDefaultBrowser { get; set; } = true;
+
     [Category("Debugger")]
     [DisplayName("Let Claude read the debugger")]
     // Short enough for the three lines the Options pane shows. The Debugger

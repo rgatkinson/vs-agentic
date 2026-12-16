@@ -156,6 +156,10 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         // Listen for clicks and menu picks on file links in rendered markdown
         ChatWebView.FileLinkRequested += OnFileLinkRequested;
 
+        // Read on every click (on the UI thread, where WebView2 raises it), so
+        // the option applies to chats that are already open.
+        ChatWebView.OpenWebLinksInDefaultBrowser = () => OptionsPage?.OpenWebLinksInDefaultBrowser ?? true;
+
         InitializeZoom();
         InitializeAttentionNotifier();
 

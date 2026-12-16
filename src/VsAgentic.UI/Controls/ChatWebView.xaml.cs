@@ -33,6 +33,18 @@ public partial class ChatWebView : UserControl
     public static ILogger Logger { get; set; } = NullLogger.Instance;
 
     /// <summary>
+    /// Asked on every click of a web link (http, https or mailto). True: the
+    /// link goes to Windows, which opens it in the default browser or mail
+    /// program, as a link in a PDF or Word document does. False: WebView2
+    /// opens it in a popup window of its own, on the chat's private profile,
+    /// so none of the browser's sign-ins apply. Set by the host, like
+    /// <see cref="Logger"/>; a function rather than a value so that a changed
+    /// option reaches chats that are already open. Until the host sets it,
+    /// WebView2 keeps its own behaviour.
+    /// </summary>
+    public static Func<bool> OpenWebLinksInDefaultBrowser { get; set; } = () => false;
+
+    /// <summary>
     /// How long a user data folder survives once its owner can no longer be
     /// confirmed. See <see cref="IsTooOld"/> and
     /// <see cref="PurgeLegacySharedFolder"/>.
@@ -122,6 +134,7 @@ public partial class ChatWebView : UserControl
 
             WebView.NavigationCompleted += OnNavigationCompleted;
             WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            WebView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
 
             var html = LoadHtmlTemplate();
             WebView.NavigateToString(html);
@@ -543,6 +556,38 @@ public partial class ChatWebView : UserControl
             }
         }
     }
+
+    /// <summary>
+    /// Markdown links are rendered with target="_blank", so a click on one
+    /// arrives here as a request for a new window. See
+    /// <see cref="OpenWebLinksInDefaultBrowser"/> for what happens to it.
+    /// </summary>
+    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        if (!e.IsUserInitiated || !OpenWebLinksInDefaultBrowser()) return;
+
+        // Only these schemes go to the shell. The chat shows text the model
+        // wrote, and that can echo whatever a web page or file put in front of
+        // it; a scheme such as ms-msdt: or search-ms: handed to ShellExecute
+        // starts a local program rather than a browser.
+        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || !IsWebLinkScheme(uri.Scheme)) return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+            e.Handled = true;
+        }
+        catch (Exception ex)
+        {
+            // Not handled, so WebView2 still opens the link in its own window.
+            Logger.LogWarning(ex, "[ChatWebView] Could not open {Uri} in the default browser.", uri.AbsoluteUri);
+        }
+    }
+
+    private static bool IsWebLinkScheme(string scheme) =>
+        string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase);
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
