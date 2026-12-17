@@ -68,6 +68,15 @@ public class VsAgenticOptions
     public bool UseClaudeMcpServers { get; set; }
 
     /// <summary>
+    /// Give Claude the Claude in Chrome browser tools, passed as <c>--chrome</c>.
+    /// Off sends nothing. In <c>-p</c> the CLI ignores the user's "on by default"
+    /// choice from <c>/chrome</c>, so only the flag turns them on, and
+    /// <c>--strict-mcp-config</c> does not keep its <c>claude-in-chrome</c> server
+    /// out (measured on 2.1.350). The flag is read only at start.
+    /// </summary>
+    public bool UseChrome { get; set; }
+
+    /// <summary>
     /// Most the model may give a shell command before the CLI stops it.
     /// Passed as <c>BASH_MAX_TIMEOUT_MS</c>; see <see cref="BackgroundCommandLimit"/>.
     /// </summary>

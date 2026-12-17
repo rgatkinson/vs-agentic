@@ -95,6 +95,12 @@ public class VsAgenticOptionsPage : DialogPage
     public bool UseClaudeMcpServers { get; set; }
 
     [Category("Claude CLI")]
+    [DisplayName("Use Chrome browser")]
+    [Description("False (default): Claude has no browser tools. True: the CLI starts with --chrome, so Claude can use the Claude in Chrome extension to open pages, click and fill in forms in your own Chrome, signed in as you. The extension must be installed and signed in to the same Claude account as Claude Code, and Chrome must be running when Claude uses it. The 'on by default' choice in the terminal's /chrome menu does not apply here. Applies to sessions started after the change.")]
+    [DefaultValue(false)]
+    public bool UseChrome { get; set; }
+
+    [Category("Claude CLI")]
     [DisplayName("Background command limit")]
     [Description("Most time Claude may give a shell command before the CLI stops it. The CLI treats this extension as an unattended session: it stops a background command (a dev server, a watcher) after 30 minutes unless Claude asks for longer, and allows at most 2 hours. The other values raise that maximum through BASH_MAX_TIMEOUT_MS. The CLI applies the variable to every Bash command, so the maximum for a foreground command rises as well. The default timeouts stay. CliDefault leaves the variable alone. A value already set in the environment Visual Studio started with is kept. Applies to sessions started after the change.")]
     [DefaultValue(BackgroundCommandLimit.CliDefault)]
