@@ -988,6 +988,10 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             return;
 
         OpenChat? chat = null;
+        // Until the window's Closed handler is subscribed, nothing else will
+        // close the window or dispose its view model if the open fails.
+        var closedHandlerOwnsChat = false;
+        ChatSessionViewModel? unownedViewModel = null;
         try
         {
             var folder = session.WorkspaceFolder
@@ -1030,6 +1034,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
                     System.Diagnostics.Debug.WriteLine($"VsAgentic: Failed to create chat service: {ex}");
                     MessageBox.Show($"VsAgentic service init failed:\n\n{ex.Message}\n\n{ex.InnerException?.Message}", "VsAgentic Debug", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
+                unownedViewModel = viewModel;
 
                 // Wire up the UI event handlers BEFORE restoring messages,
                 // so the MessagesRestored event is received by the WebView.
@@ -1073,6 +1078,8 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
                     Log.Information("[Chats] Closed session {PersistedId} of {Folder} (window {WindowId})",
                         session.PersistedId, chat.WorkspaceFolder, chat.WindowId);
                 };
+                closedHandlerOwnsChat = true;
+                unownedViewModel = null;
 
                 // Enable persistence on the view model
                 if (session.PersistedId.HasValue && package._sessionStore is not null)
@@ -1138,13 +1145,31 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         {
             // A window that never came up must not stay on record: the next
             // click would take the fast path to a window that is not there.
-            if (chat is { Window: null })
+            // With no Closed handler yet, close the window and dispose the
+            // view model here, or they are left behind with no owner.
+            if (chat is not null && !closedHandlerOwnsChat)
+            {
                 package.ForgetOpenChat(chat);
+                try
+                {
+                    var orphan = package.FindToolWindow(typeof(ChatSessionToolWindow), chat.WindowId, false);
+                    (orphan?.Frame as IVsWindowFrame)?.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
+                    unownedViewModel?.Dispose();
+                }
+                catch (Exception cleanupEx)
+                {
+                    System.Diagnostics.Debug.WriteLine($"VsAgentic: Failed to clean up a chat window that did not open: {cleanupEx}");
+                }
+            }
 
             MessageBox.Show($"VsAgentic error: {ex.Message}", "VsAgentic", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
+            // Whatever waited for this window has had its chance. An open that
+            // failed or was closed must not leave it for the next chat to open,
+            // which may be another session in another workspace.
+            package._pendingDelivery = null;
             _openSessionGate.Release();
         }
     }
