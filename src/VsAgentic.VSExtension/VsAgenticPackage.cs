@@ -48,7 +48,16 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     private SessionListViewModel? _sessionListViewModel;
     private ISessionStore? _sessionStore;
     private string? _solutionDirectory;
-    private readonly Dictionary<string, int> _sessionWindowMap = new();
+
+    // The chat windows, open or being opened, by SessionInfo.Id. The one
+    // record of them: closing a window, switching the workspace and finding a
+    // session's window all go through it.
+    private readonly Dictionary<string, OpenChat> _openChats = new();
+
+    // Counts workspace switches. A switch that a later one overtook while it
+    // awaited stops there, so the last solution event decides the workspace.
+    private int _workspaceGeneration;
+
     private static readonly SemaphoreSlim _openSessionGate = new(1, 1);
     private int _nextWindowId;
     private uint _solutionEventsCookie;
@@ -63,12 +72,40 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     private ErrorListReader? _errorList;
     private ReviewFindingsTable? _reviewFindings;
 
-    // For "Add to VsAgentic Chat" and "Fix in VsAgentic Chat": the open chat
-    // windows, the one the user was in last, and what waits for a window
-    // still being opened.
-    private readonly Dictionary<string, ChatSessionToolWindow> _chatWindows = new();
+    // For "Add to VsAgentic Chat" and "Fix in VsAgentic Chat": the chat the
+    // user was in last, and what waits for a window still being opened.
     private string? _lastActiveSessionId;
     private Action<ChatSessionControl>? _pendingDelivery;
+
+    /// <summary>
+    /// A chat window and what it was opened on. Its workspace is fixed when it
+    /// opens: the chat runs and saves there even after the solution changes.
+    /// </summary>
+    private sealed class OpenChat
+    {
+        public OpenChat(SessionInfo session, string workspaceFolder, int windowId)
+        {
+            Session = session;
+            WorkspaceFolder = workspaceFolder;
+            WindowId = windowId;
+        }
+
+        public SessionInfo Session { get; }
+        public string WorkspaceFolder { get; }
+        public int WindowId { get; }
+
+        /// <summary>Null until the window is up.</summary>
+        public ChatSessionToolWindow? Window { get; set; }
+
+        /// <summary>Null until the window is up.</summary>
+        public ChatSessionViewModel? ViewModel { get; set; }
+
+        /// <summary>
+        /// Set when the window closes, also while it is still being opened, so
+        /// the code opening it stops rather than wiring up a closed chat.
+        /// </summary>
+        public bool IsClosed { get; set; }
+    }
 
     public static bool IsLoaded => _instance is not null;
 
@@ -447,11 +484,9 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             SaveZoomSetting(optionsPage);
         }
 
-        foreach (var kvp in _sessionWindowMap)
+        foreach (var chat in _openChats.Values)
         {
-            var window = FindToolWindow(typeof(ChatSessionToolWindow), kvp.Value, false);
-            if (window is ChatSessionToolWindow chatWindow
-                && chatWindow.ChatControl.DataContext is ChatSessionViewModel vm)
+            if (chat.ViewModel is { } vm && !chat.IsClosed)
             {
                 vm.ApplyAppearanceOptions(
                     optionsPage.AnimateTitleWhileBusy,
@@ -473,9 +508,8 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         try
         {
             await _sessionStore.EnsureWorkspaceAsync(_solutionDirectory);
-            await PurgeOldSessionsAsync();
-            _sessionListViewModel.Initialize(_sessionStore, _solutionDirectory);
-            await _sessionListViewModel.LoadSessionsAsync();
+            await PurgeOldSessionsAsync(_solutionDirectory);
+            await _sessionListViewModel.LoadSessionsAsync(_sessionStore, _solutionDirectory);
         }
         catch (Exception ex)
         {
@@ -483,15 +517,15 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         }
     }
 
-    private async Task PurgeOldSessionsAsync()
+    private async Task PurgeOldSessionsAsync(string folder)
     {
-        if (_sessionStore is null || _solutionDirectory is null) return;
+        if (_sessionStore is null) return;
 
         try
         {
             var optionsPage = (VsAgenticOptionsPage?)GetDialogPage(typeof(VsAgenticOptionsPage));
             var keepDays = optionsPage?.KeepActivityDays ?? 30;
-            await _sessionStore.PurgeOldSessionsAsync(_solutionDirectory, keepDays);
+            await _sessionStore.PurgeOldSessionsAsync(folder, keepDays);
         }
         catch (Exception ex)
         {
@@ -540,12 +574,15 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             .CreateLogger();
     }
 
-    private ChatSessionViewModel CreateChatViewModel()
+    /// <param name="workingDir">
+    /// The workspace folder of the session, which the CLI runs in. Passed in
+    /// rather than read from <see cref="_solutionDirectory"/>: while a solution
+    /// opens or closes, the list can still show the previous workspace's
+    /// sessions.
+    /// </param>
+    private ChatSessionViewModel CreateChatViewModel(string workingDir)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-
-        var workingDir = _solutionDirectory
-            ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         var services = new ServiceCollection();
 
@@ -829,7 +866,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
 
         var sessions = _instance._sessionListViewModel;
         if (_instance._lastActiveSessionId is { } id &&
-            _instance._chatWindows.ContainsKey(id) &&
+            _instance._openChats.TryGetValue(id, out var chat) && !chat.IsClosed &&
             sessions?.Sessions.FirstOrDefault(s => s.Id == id) is { } session)
         {
             await OpenOrActivateSessionAsync(session);
@@ -847,7 +884,9 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         ThreadHelper.ThrowIfNotOnUIThread();
 
         if (_pendingDelivery is not { } delivery ||
-            !_chatWindows.TryGetValue(sessionId, out var window))
+            !_openChats.TryGetValue(sessionId, out var chat) ||
+            chat.IsClosed ||
+            chat.Window is not { } window)
         {
             return;
         }
@@ -913,26 +952,26 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
 
     private static async Task OpenOrActivateSessionAsync(SessionInfo session)
     {
-        if (_instance is null) return;
+        if (_instance is not { } package) return;
 
-        await _instance.JoinableTaskFactory.SwitchToMainThreadAsync();
+        await package.JoinableTaskFactory.SwitchToMainThreadAsync();
 
         // Fast path: if the session already has a window, just focus it.
         // No gate required — this is cheap and non-destructive.
-        if (_instance._sessionWindowMap.TryGetValue(session.Id, out int existingWindowId))
+        if (package.FindOpenChat(session) is { } open)
         {
             try
             {
-                var existing = await _instance.ShowToolWindowAsync(
-                    typeof(ChatSessionToolWindow), existingWindowId, true, _instance.DisposalToken);
+                var existing = await package.ShowToolWindowAsync(
+                    typeof(ChatSessionToolWindow), open.WindowId, true, package.DisposalToken);
 
                 if (existing?.Frame is IVsWindowFrame existingFrame)
                 {
                     existingFrame.Show();
                 }
 
-                _instance._lastActiveSessionId = session.Id;
-                _instance.DeliverPendingEditorContext(session.Id);
+                package._lastActiveSessionId = open.Session.Id;
+                package.DeliverPendingEditorContext(open.Session.Id);
             }
             catch (Exception ex)
             {
@@ -948,129 +987,160 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         if (!await _openSessionGate.WaitAsync(0))
             return;
 
+        OpenChat? chat = null;
         try
         {
-            var windowId = _instance._nextWindowId++;
-            _instance._sessionWindowMap[session.Id] = windowId;
+            var folder = session.WorkspaceFolder
+                ?? package._solutionDirectory
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            chat = new OpenChat(session, folder, package._nextWindowId++);
+            package._openChats[session.Id] = chat;
+            Log.Information("[Chats] Opening session {PersistedId} of {Folder} in window {WindowId}",
+                session.PersistedId, folder, chat.WindowId);
 
-            var window = await _instance.ShowToolWindowAsync(
-                typeof(ChatSessionToolWindow), windowId, true, _instance.DisposalToken);
+            var window = await package.ShowToolWindowAsync(
+                typeof(ChatSessionToolWindow), chat.WindowId, true, package.DisposalToken);
 
-            if (window is not null)
+            // A workspace switch closed the chat while its window was created.
+            if (chat.IsClosed)
             {
-                window.Caption = session.Name;
-
-                if (window is ChatSessionToolWindow chatWindow)
-                {
-                    ChatSessionViewModel viewModel;
-                    try
-                    {
-                        viewModel = _instance.CreateChatViewModel();
-                    }
-                    catch (Exception ex)
-                    {
-                        viewModel = new ChatSessionViewModel(
-                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-                        System.Diagnostics.Debug.WriteLine($"VsAgentic: Failed to create chat service: {ex}");
-                        MessageBox.Show($"VsAgentic service init failed:\n\n{ex.Message}\n\n{ex.InnerException?.Message}", "VsAgentic Debug", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    }
-
-                    // Wire up the UI event handlers BEFORE restoring messages,
-                    // so the MessagesRestored event is received by the WebView.
-                    chatWindow.ChatControl.Initialize(viewModel);
-
-                    _instance._chatWindows[session.Id] = chatWindow;
-                    _instance._lastActiveSessionId = session.Id;
-                    chatWindow.ChatControl.IsKeyboardFocusWithinChanged += (_, e) =>
-                    {
-                        if (e.NewValue is true && _instance is not null)
-                            _instance._lastActiveSessionId = session.Id;
-                    };
-
-                    // Enable persistence on the view model
-                    if (session.PersistedId.HasValue && _instance._sessionStore is not null && _instance._solutionDirectory is not null)
-                    {
-                        viewModel.EnablePersistence(_instance._sessionStore, _instance._solutionDirectory, session.PersistedId.Value);
-
-                        // Restore messages from a previously saved session
-                        if (!session.IsActive)
-                        {
-                            await viewModel.RestoreFromStoreAsync();
-                            session.IsActive = true;
-                            if (!string.IsNullOrEmpty(viewModel.SessionTitle) && viewModel.SessionTitle != "New Session")
-                            {
-                                // Keep the persisted title
-                            }
-                            else
-                            {
-                                viewModel.SessionTitle = session.Name;
-                            }
-                        }
-                    }
-
-                    // Link the view model to its session entry so cost updates flow back to the list
-                    viewModel.SessionInfo = session;
-                    viewModel.HasCustomTitle = session.HasCustomTitle;
-                    _instance._attention?.Track(viewModel, session);
-
-                    // A rename in the session list flows into the open window:
-                    // caption and generated-title suppression follow the new name.
-                    System.ComponentModel.PropertyChangedEventHandler onSessionChanged = (_, e) =>
-                    {
-                        if (e.PropertyName != nameof(SessionInfo.Name)) return;
-                        if (viewModel.SessionTitle == session.Name) return;
-
-                        viewModel.HasCustomTitle = session.HasCustomTitle;
-                        viewModel.SessionTitle = session.Name;
-                    };
-                    session.PropertyChanged += onSessionChanged;
-
-                    // Sync generated title back to session list (plain title)
-                    // and window caption (animated DisplayTitle with activity
-                    // indicator prefix).
-                    viewModel.PropertyChanged += (_, e) =>
-                    {
-                        ThreadHelper.ThrowIfNotOnUIThread();
-
-                        if (e.PropertyName == nameof(ChatSessionViewModel.SessionTitle))
-                        {
-                            session.Name = viewModel.SessionTitle;
-                        }
-                        else if (e.PropertyName == nameof(ChatSessionViewModel.DisplayTitle))
-                        {
-                            if (window.Frame is IVsWindowFrame f)
-                            {
-                                window.Caption = viewModel.DisplayTitle;
-                            }
-                        }
-                    };
-
-                    // Clean up when the user closes the window (e.g. via X button):
-                    // dispose the view model (kills CLI process + pipe server) and
-                    // remove from the session map so re-opening creates a fresh one.
-                    chatWindow.Closed += () =>
-                    {
-                        _instance?._sessionWindowMap.Remove(session.Id);
-                        _instance?._chatWindows.Remove(session.Id);
-                        if (_instance?._lastActiveSessionId == session.Id)
-                            _instance._lastActiveSessionId = null;
-                        session.PropertyChanged -= onSessionChanged;
-                        session.IsActive = false;
-                        _instance?._attention?.Untrack(viewModel);
-                        viewModel.Dispose();
-                    };
-                }
-
-                if (window.Frame is IVsWindowFrame frame)
-                {
-                    frame.Show();
-                }
-
-                _instance.DeliverPendingEditorContext(session.Id);
+                (window?.Frame as IVsWindowFrame)?.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
+                return;
             }
+
+            if (window is null)
+            {
+                package.ForgetOpenChat(chat);
+                return;
+            }
+
+            window.Caption = session.Name;
+
+            if (window is ChatSessionToolWindow chatWindow)
+            {
+                ChatSessionViewModel viewModel;
+                try
+                {
+                    viewModel = package.CreateChatViewModel(folder);
+                }
+                catch (Exception ex)
+                {
+                    viewModel = new ChatSessionViewModel(
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+                    System.Diagnostics.Debug.WriteLine($"VsAgentic: Failed to create chat service: {ex}");
+                    MessageBox.Show($"VsAgentic service init failed:\n\n{ex.Message}\n\n{ex.InnerException?.Message}", "VsAgentic Debug", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+
+                // Wire up the UI event handlers BEFORE restoring messages,
+                // so the MessagesRestored event is received by the WebView.
+                chatWindow.ChatControl.Initialize(viewModel);
+
+                chat.Window = chatWindow;
+                chat.ViewModel = viewModel;
+                package._lastActiveSessionId = session.Id;
+                chatWindow.ChatControl.IsKeyboardFocusWithinChanged += (_, e) =>
+                {
+                    if (e.NewValue is true)
+                        package._lastActiveSessionId = session.Id;
+                };
+
+                // A rename in the session list flows into the open window:
+                // caption and generated-title suppression follow the new name.
+                System.ComponentModel.PropertyChangedEventHandler onSessionChanged = (_, e) =>
+                {
+                    if (e.PropertyName != nameof(SessionInfo.Name)) return;
+                    if (viewModel.SessionTitle == session.Name) return;
+
+                    viewModel.HasCustomTitle = session.HasCustomTitle;
+                    viewModel.SessionTitle = session.Name;
+                };
+
+                // Clean up when the window closes — the user's X, or a workspace
+                // switch closing an idle chat: dispose the view model (kills CLI
+                // process + pipe server) and forget the window so re-opening
+                // creates a fresh one. Subscribed before the restore below
+                // awaits, because the window can close during that wait too, and
+                // a chat closed unsubscribed would never be disposed.
+                chatWindow.Closed += () =>
+                {
+                    package.ForgetOpenChat(chat);
+                    if (package._lastActiveSessionId == session.Id)
+                        package._lastActiveSessionId = null;
+                    session.PropertyChanged -= onSessionChanged;
+                    session.IsActive = false;
+                    package._attention?.Untrack(viewModel);
+                    viewModel.Dispose();
+                    Log.Information("[Chats] Closed session {PersistedId} of {Folder} (window {WindowId})",
+                        session.PersistedId, chat.WorkspaceFolder, chat.WindowId);
+                };
+
+                // Enable persistence on the view model
+                if (session.PersistedId.HasValue && package._sessionStore is not null)
+                {
+                    viewModel.EnablePersistence(package._sessionStore, folder, session.PersistedId.Value);
+
+                    // Restore messages from a previously saved session
+                    if (!session.IsActive)
+                    {
+                        await viewModel.RestoreFromStoreAsync();
+
+                        // Closed while it restored; Closed has disposed it.
+                        if (chat.IsClosed) return;
+
+                        session.IsActive = true;
+                        if (!string.IsNullOrEmpty(viewModel.SessionTitle) && viewModel.SessionTitle != "New Session")
+                        {
+                            // Keep the persisted title
+                        }
+                        else
+                        {
+                            viewModel.SessionTitle = session.Name;
+                        }
+                    }
+                }
+
+                // Link the view model to its session entry so cost updates flow back to the list
+                viewModel.SessionInfo = session;
+                viewModel.HasCustomTitle = session.HasCustomTitle;
+                package._attention?.Track(viewModel, session);
+
+                session.PropertyChanged += onSessionChanged;
+
+                // Sync generated title back to session list (plain title)
+                // and window caption (animated DisplayTitle with activity
+                // indicator prefix).
+                viewModel.PropertyChanged += (_, e) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+
+                    if (e.PropertyName == nameof(ChatSessionViewModel.SessionTitle))
+                    {
+                        session.Name = viewModel.SessionTitle;
+                    }
+                    else if (e.PropertyName == nameof(ChatSessionViewModel.DisplayTitle))
+                    {
+                        if (window.Frame is IVsWindowFrame f)
+                        {
+                            window.Caption = viewModel.DisplayTitle;
+                        }
+                    }
+                };
+            }
+
+            if (window.Frame is IVsWindowFrame frame)
+            {
+                frame.Show();
+            }
+
+            package.DeliverPendingEditorContext(session.Id);
         }
         catch (Exception ex)
         {
+            // A window that never came up must not stay on record: the next
+            // click would take the fast path to a window that is not there.
+            if (chat is { Window: null })
+                package.ForgetOpenChat(chat);
+
             MessageBox.Show($"VsAgentic error: {ex.Message}", "VsAgentic", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -1079,79 +1149,156 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         }
     }
 
+    /// <summary>
+    /// The window open on a session, if any. Looked up by entry first, then
+    /// by workspace and saved id: an entry of the list is not the only one a
+    /// saved session can have, and a second window on the same conversation
+    /// would run a second CLI on it, both appending to the same transcript.
+    /// </summary>
+    private OpenChat? FindOpenChat(SessionInfo session)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        if (_openChats.TryGetValue(session.Id, out var chat) && !chat.IsClosed)
+            return chat;
+
+        return session.PersistedId is int id && session.WorkspaceFolder is { } folder
+            ? FindOpenChat(folder, id)
+            : null;
+    }
+
+    private OpenChat? FindOpenChat(string workspaceFolder, int persistedId)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        return _openChats.Values.FirstOrDefault(c =>
+            !c.IsClosed && c.Session.PersistedId == persistedId && SameWorkspace(c.WorkspaceFolder, workspaceFolder));
+    }
+
+    /// <summary>
+    /// Marks a chat closed and drops it from <see cref="_openChats"/>, unless
+    /// a newer window for the session has taken its place there.
+    /// </summary>
+    private void ForgetOpenChat(OpenChat chat)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        chat.IsClosed = true;
+        if (_openChats.TryGetValue(chat.Session.Id, out var current) && ReferenceEquals(current, chat))
+            _openChats.Remove(chat.Session.Id);
+    }
+
+    /// <summary>
+    /// Closes a chat's window. Its Closed handler disposes the chat; a window
+    /// still being created has none yet, and the code creating it stops when
+    /// it sees the chat closed.
+    /// </summary>
+    private void CloseChatWindow(OpenChat chat)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        ForgetOpenChat(chat);
+        chat.Session.IsActive = false;
+
+        var window = FindToolWindow(typeof(ChatSessionToolWindow), chat.WindowId, false);
+        if (window?.Frame is IVsWindowFrame frame)
+        {
+            frame.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
+        }
+    }
+
+    /// <summary>
+    /// Whether two folders are the same workspace, as the session store
+    /// names them: "C:\Src\" and "c:\src" are.
+    /// </summary>
+    private bool SameWorkspace(string? a, string? b)
+    {
+        if (a is null || b is null) return false;
+
+        return _sessionStore is { } store
+            ? store.GetWorkspaceId(a) == store.GetWorkspaceId(b)
+            : string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// What closing the chat would cut short: a turn, a question or
+    /// permission request waiting for the user, or a background task (a dev
+    /// server, a Monitor) that ends with its CLI.
+    /// </summary>
+    private static bool HasRunningWork(ChatSessionViewModel? viewModel) =>
+        viewModel is not null && (viewModel.IsWorking || viewModel.Activity == SessionActivity.AwaitingUser);
+
     private static async Task CloseSessionWindowAsync(SessionInfo session)
     {
         if (_instance is null) return;
 
         await _instance.JoinableTaskFactory.SwitchToMainThreadAsync();
 
-        if (_instance._sessionWindowMap.TryGetValue(session.Id, out int windowId))
+        if (_instance.FindOpenChat(session) is { } chat)
         {
-            var window = _instance.FindToolWindow(typeof(ChatSessionToolWindow), windowId, false);
-            if (window?.Frame is IVsWindowFrame frame)
-            {
-                frame.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
-            }
-            _instance._sessionWindowMap.Remove(session.Id);
+            _instance.CloseChatWindow(chat);
             session.IsActive = false;
         }
     }
 
     /// <summary>
-    /// Switches the session list to a new workspace directory.
-    /// Closes idle chat windows and keeps busy (waiting for AI) ones open.
+    /// Switches the session list to a new workspace directory. Closes the
+    /// idle chat windows of other workspaces and keeps the ones with work
+    /// running (see <see cref="HasRunningWork"/>). Closing and reopening a
+    /// solution runs this twice, through the user profile and back; a chat
+    /// kept open through that gets its own row back in the list, so the list
+    /// and the window stay one session.
     /// </summary>
     private async Task SwitchWorkspaceAsync(string newSolutionDirectory)
     {
-        if (_sessionStore is null || _sessionListViewModel is null) return;
-        if (string.Equals(_solutionDirectory, newSolutionDirectory, StringComparison.OrdinalIgnoreCase)) return;
-
         await JoinableTaskFactory.SwitchToMainThreadAsync();
 
-        // Close idle chat windows, keep busy ones
-        var sessionsToClose = new List<string>();
-        foreach (var kvp in _sessionWindowMap)
-        {
-            var window = FindToolWindow(typeof(ChatSessionToolWindow), kvp.Value, false);
-            if (window is ChatSessionToolWindow chatWindow
-                && chatWindow.ChatControl.DataContext is ChatSessionViewModel vm
-                && vm.IsBusy)
-            {
-                // Session is busy (waiting for AI response) — keep it open
-                continue;
-            }
+        if (_sessionStore is not { } store || _sessionListViewModel is not { } list) return;
+        if (SameWorkspace(_solutionDirectory, newSolutionDirectory)) return;
 
-            // Idle session — close the window
-            if (window?.Frame is IVsWindowFrame frame)
-            {
-                frame.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
-            }
-            sessionsToClose.Add(kvp.Key);
-        }
-
-        foreach (var id in sessionsToClose)
-        {
-            _sessionWindowMap.Remove(id);
-        }
-
-        // Switch to the new workspace
-        _solutionDirectory = newSolutionDirectory;
+        var generation = ++_workspaceGeneration;
+        Log.Information("[Workspace] Switching from {OldFolder} to {NewFolder}", _solutionDirectory, newSolutionDirectory);
 
         try
         {
-            await _sessionStore.EnsureWorkspaceAsync(_solutionDirectory);
+            // A copy, because closing a window removes it from _openChats.
+            foreach (var chat in _openChats.Values.ToList())
+            {
+                if (chat.IsClosed || SameWorkspace(chat.WorkspaceFolder, newSolutionDirectory))
+                    continue;
+
+                if (HasRunningWork(chat.ViewModel))
+                {
+                    Log.Information("[Workspace] Keeping session {PersistedId} of {Folder} open: it has work running",
+                        chat.Session.PersistedId, chat.WorkspaceFolder);
+                    continue;
+                }
+
+                Log.Information("[Workspace] Closing idle session {PersistedId} of {Folder}",
+                    chat.Session.PersistedId, chat.WorkspaceFolder);
+                CloseChatWindow(chat);
+            }
+
+            // Switch to the new workspace
+            _solutionDirectory = newSolutionDirectory;
+
+            await store.EnsureWorkspaceAsync(newSolutionDirectory);
+            if (generation != _workspaceGeneration) return;
 
             // The clean-up at start-up only covered the folder known when the
             // package loaded. That is the user profile when the package loads
             // before the solution, which is the usual order.
-            await PurgeOldSessionsAsync();
+            await PurgeOldSessionsAsync(newSolutionDirectory);
+            if (generation != _workspaceGeneration) return;
 
-            _sessionListViewModel.Initialize(_sessionStore, _solutionDirectory);
-            await _sessionListViewModel.LoadSessionsAsync();
+            if (await list.LoadSessionsAsync(store, newSolutionDirectory, id => FindOpenChat(newSolutionDirectory, id)?.Session))
+                Log.Information("[Workspace] Showing the sessions of {Folder}", newSolutionDirectory);
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"VsAgentic: Failed to switch workspace: {ex}");
+            // Logged rather than thrown: this runs from a solution event, as a
+            // task nothing waits on, so a throw would vanish.
+            Log.Error(ex, "[Workspace] Could not switch to {Folder}", newSolutionDirectory);
         }
     }
 
