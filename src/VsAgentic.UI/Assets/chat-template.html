@@ -2332,11 +2332,17 @@ function placeMessage(div, type, data) {
     }
 }
 
-var _rafPending = {};
+var _pendingContent = {};
 function updateContent(id, contentMarkdown) {
-    if (_rafPending[id]) return;
-    _rafPending[id] = requestAnimationFrame(function() {
-        delete _rafPending[id];
+    // One frame draws the latest of the updates that came before it. A page
+    // that is not shown has no frames: a whole reply can wait here for the tab
+    // to be opened.
+    var waiting = id in _pendingContent;
+    _pendingContent[id] = contentMarkdown;
+    if (waiting) return;
+    requestAnimationFrame(function() {
+        var contentMarkdown = _pendingContent[id];
+        delete _pendingContent[id];
         var el = document.getElementById('msg-' + id);
         if (!el) return;
         var type = el.dataset.type;
@@ -3603,7 +3609,7 @@ function createSidePanel() {
     label.className = 'side-label';
     label.textContent = 'Side question · not added to the conversation';
     header.appendChild(label);
-    header.appendChild(findButton(ICON_CLOSE, 'Close (Esc)', hideSideQuestion));
+    header.appendChild(findButton(ICON_CLOSE, 'Close (Esc)', closeSideQuestion));
 
     var question = document.createElement('div');
     question.className = 'side-question-text';
@@ -3667,12 +3673,18 @@ function hideSideQuestion() {
     fitSidePanel();
 }
 
+// By the user. The host then does not show it again on a page it has to redraw.
+function closeSideQuestion() {
+    hideSideQuestion();
+    window.chrome.webview.postMessage(JSON.stringify({type:'sideClosed'}));
+}
+
 document.addEventListener('keydown', function(e) {
     if (e.key !== 'Escape' || _sideId === null || e.defaultPrevented) return;
     // Esc in the find bar closes the find bar.
     if (isFindOpen() && document.activeElement === _findInput) return;
     e.preventDefault();
-    hideSideQuestion();
+    closeSideQuestion();
 });
 
 var _ctxMenu;

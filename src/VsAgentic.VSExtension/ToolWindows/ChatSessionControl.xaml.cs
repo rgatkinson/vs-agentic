@@ -460,6 +460,7 @@ public partial class ChatSessionControl : UserControl
         ChatWebView.NoticeActionRequested -= OnNoticeActionRequested;
         ChatWebView.Clicked -= OnChatClicked;
         ChatWebView.ContentFocusChanged -= OnChatContentFocusChanged;
+        ChatWebView.Shutdown();
         IsKeyboardFocusWithinChanged -= OnKeyboardFocusWithinChanged;
         SetWorkingDots(false);
         AbortDictation();

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -102,9 +101,7 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public event Action<bool>? ContentFocusChanged;
 
-    private bool _isWebViewReady;
     private double _zoomFactor = ZoomLevels.Default;
-    private readonly ConcurrentQueue<Func<Task>> _pendingOps = new();
 
     /// <summary>
     /// Scale applied to the rendered chat. Safe to set before the WebView has
@@ -124,43 +121,6 @@ public partial class ChatWebView : UserControl
     {
         InitializeComponent();
         Loaded += OnLoaded;
-    }
-
-    private async void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        if (!_isWebViewReady)
-        {
-            await InitializeWebViewAsync();
-        }
-    }
-
-    private async Task InitializeWebViewAsync()
-    {
-        try
-        {
-            var env = await CreateEnvironmentAsync();
-            await WebView.EnsureCoreWebView2Async(env);
-            MapImageHost();
-            WebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-            WebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-            WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-            WebView.CoreWebView2.Settings.IsZoomControlEnabled = false;
-
-            WebView.NavigationCompleted += OnNavigationCompleted;
-            WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
-            WebView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
-            WebView.CoreWebView2.NavigationStarting += OnNavigationStarting;
-
-            var html = LoadHtmlTemplate();
-            WebView.NavigateToString(html);
-        }
-        catch (Exception ex)
-        {
-            // Nothing renders when this fails, and the symptom (an empty chat
-            // pane next to a perfectly healthy CLI session) gives no hint as to
-            // why — so this has to reach the log file, not just the debugger.
-            Logger.LogError(ex, "[ChatWebView] WebView2 initialization failed; the chat pane will stay empty.");
-        }
     }
 
     /// <summary>
@@ -230,7 +190,8 @@ public partial class ChatWebView : UserControl
         var processFolder = ProcessScopedFolder(baseFolder);
         PurgeStaleProcessFolders(baseFolder);
         PurgeLegacySharedFolder(baseFolder);
-        return await CoreWebView2Environment.CreateAsync(null, processFolder);
+        var options = _softwareRendering ? new CoreWebView2EnvironmentOptions("--disable-gpu") : null;
+        return await CoreWebView2Environment.CreateAsync(null, processFolder, options);
     }
 
     /// <summary>
@@ -429,13 +390,19 @@ public partial class ChatWebView : UserControl
             // The control folders sit under a process folder named as for the
             // user data folder, so the same purge reclaims what hosts that are
             // no longer running left behind.
-            var baseFolder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "VsAgentic", "WebView2Images");
-            PurgeStaleProcessFolders(baseFolder);
+            //
+            // A browser started again gets the same folder: the messages
+            // drawn again name the files in it.
+            if (_imageFolder is null)
+            {
+                var baseFolder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "VsAgentic", "WebView2Images");
+                PurgeStaleProcessFolders(baseFolder);
 
-            _imageFolder = Path.Combine(ProcessScopedFolder(baseFolder), Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(_imageFolder);
+                _imageFolder = Path.Combine(ProcessScopedFolder(baseFolder), Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(_imageFolder);
+            }
 
             // DenyCors, not Deny: the page comes from NavigateToString, so its
             // origin is not the virtual host and every <img> pointing at it is a
@@ -564,35 +531,6 @@ public partial class ChatWebView : UserControl
         }
     }
 
-    private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
-    {
-        _isWebViewReady = true;
-        ApplyZoomFactor();
-
-        // Replay queued operations
-        while (_pendingOps.TryDequeue(out var op))
-        {
-            try { await op(); }
-            catch (Exception ex)
-            {
-                Logger.LogWarning(ex, "[ChatWebView] Queued script operation failed.");
-            }
-        }
-    }
-
-    /// <summary>
-    /// Keeps the chat page in place. The one navigation it makes is the load
-    /// at start-up; anything later (a link or a form in HTML Claude wrote)
-    /// would replace the transcript, and every message after it would be lost.
-    /// </summary>
-    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
-    {
-        if (!_isWebViewReady) return;
-
-        e.Cancel = true;
-        Logger.LogInformation("[ChatWebView] Blocked a navigation away from the chat page.");
-    }
-
     /// <summary>
     /// Web links are rendered with target="_blank", so a click on one
     /// arrives here as a request for a new window. See
@@ -669,6 +607,12 @@ public partial class ChatWebView : UserControl
                 if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(action))
                     NoticeActionRequested?.Invoke(id!, action!);
             }
+            else if (type == "sideClosed")
+            {
+                // Closed by the user, so not to be drawn again.
+                _log.Remove(SideQuestionKey);
+                _log.Remove(SideAnswerKey);
+            }
             else if (type == "click")
             {
                 Clicked?.Invoke();
@@ -684,16 +628,25 @@ public partial class ChatWebView : UserControl
         }
     }
 
+    // Keys of the page log for what there is only one of on the page.
+    private const string ThemeKey = "theme";
+    private const string SideQuestionKey = "side-question";
+    private const string SideAnswerKey = "side-answer";
+
     // --- Public API ---
 
     public Task AddMessageAsync(string id, ChatItemType type, ChatMessageData data)
     {
-        // The script is built when it runs, not when it is queued: the image
+        // The script is built when it runs, not when it is recorded: the image
         // host folder only exists after EnsureCoreWebView2Async, and a message
         // that arrives before then would otherwise be materialized against a
-        // null folder and carry its images inline. See ExecuteOrQueueAsync.
-        return ExecuteOrQueueAsync(() =>
-            $"addMessage({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(type.ToString())}, {JsonSerializer.Serialize(MaterializeImages(data))})");
+        // null folder and carry its images inline. The materialized message is
+        // the one kept, so the image itself is not. See BuildPageAsync.
+        return BuildPageAsync(() =>
+        {
+            data = MaterializeImages(data);
+            return $"addMessage({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(type.ToString())}, {JsonSerializer.Serialize(data)})";
+        });
     }
 
     /// <summary>
@@ -702,26 +655,33 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task SetNoticeActionsAsync(string id, IReadOnlyList<ChatNoticeAction> actions)
     {
-        return ExecuteOrQueueAsync(
-            $"setNoticeActions({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(actions)})");
+        return BuildPageAsync(
+            () => $"setNoticeActions({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(actions)})", "actions:" + id);
     }
 
     public Task UpdateContentAsync(string id, string content)
     {
-        return ExecuteOrQueueAsync(
-            $"updateContent({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(content)})");
+        return BuildPageAsync(
+            () => $"updateContent({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(content)})", "content:" + id);
     }
 
     public Task UpdateStatusAsync(string id, OutputItemStatus status, string expanderTitle)
     {
-        return ExecuteOrQueueAsync(
-            $"updateStatus({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(status.ToString())}, {JsonSerializer.Serialize(expanderTitle)})");
+        // An empty title leaves the one the row has, so the call that set that
+        // one is still needed to draw the row again.
+        var title = "title:" + id;
+        var statusOnly = "status:" + id;
+        var hasTitle = !string.IsNullOrEmpty(expanderTitle);
+        return BuildPageAsync(
+            () => $"updateStatus({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(status.ToString())}, {JsonSerializer.Serialize(expanderTitle)})",
+            key: hasTitle ? title : statusOnly,
+            replaces: hasTitle ? statusOnly : null);
     }
 
     public Task SetBackgroundStateAsync(string id, BackgroundStepState state, string? summary)
     {
-        return ExecuteOrQueueAsync(
-            $"setBackgroundState({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(state.ToString())}, {JsonSerializer.Serialize(summary)})");
+        return BuildPageAsync(
+            () => $"setBackgroundState({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(state.ToString())}, {JsonSerializer.Serialize(summary)})", "background:" + id);
     }
 
     /// <summary>
@@ -730,8 +690,8 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task SetCanMoveToBackgroundAsync(string id)
     {
-        return ExecuteOrQueueAsync(
-            $"setCanMoveToBackground({JsonSerializer.Serialize(id)})");
+        return BuildPageAsync(
+            () => $"setCanMoveToBackground({JsonSerializer.Serialize(id)})", "move:" + id);
     }
 
     /// <summary>
@@ -740,15 +700,15 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task SetFileChangeAsync(string id, string? summary)
     {
-        return ExecuteOrQueueAsync(
-            $"setFileChange({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(summary)})");
+        return BuildPageAsync(
+            () => $"setFileChange({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(summary)})", "change:" + id);
     }
 
     /// <summary>Takes the Diff button from one file on a turn's card.</summary>
     public Task DropTurnDiffAsync(string cardId, int index)
     {
-        return ExecuteOrQueueAsync(
-            $"dropTurnDiff({JsonSerializer.Serialize(cardId)}, {index})");
+        return BuildPageAsync(
+            () => $"dropTurnDiff({JsonSerializer.Serialize(cardId)}, {index})");
     }
 
     /// <summary>
@@ -757,20 +717,20 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task SetStepProgressAsync(string id, string summary)
     {
-        return ExecuteOrQueueAsync(
-            $"setStepProgress({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(summary)})");
+        return BuildPageAsync(
+            () => $"setStepProgress({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(summary)})", "progress:" + id);
     }
 
     public Task SetBodyAsync(string id, string body, OutputBodyMode bodyMode)
     {
-        return ExecuteOrQueueAsync(
-            $"setBody({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(body)}, {JsonSerializer.Serialize(bodyMode.ToString())})");
+        return BuildPageAsync(
+            () => $"setBody({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(body)}, {JsonSerializer.Serialize(bodyMode.ToString())})", "body:" + id);
     }
 
     public Task CompleteMessageAsync(string id)
     {
-        return ExecuteOrQueueAsync(
-            $"completeMessage({JsonSerializer.Serialize(id)})");
+        return BuildPageAsync(
+            () => $"completeMessage({JsonSerializer.Serialize(id)})", "complete:" + id);
     }
 
     /// <summary>
@@ -780,8 +740,8 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task ShowSideQuestionAsync(string id, string question)
     {
-        return ExecuteOrQueueAsync(
-            $"showSideQuestion({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(question)})");
+        return BuildPageAsync(
+            () => $"showSideQuestion({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(question)})", key: SideQuestionKey, replaces: SideAnswerKey);
     }
 
     /// <summary>
@@ -790,13 +750,15 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task SetSideAnswerAsync(string id, string? markdown, string? error)
     {
-        return ExecuteOrQueueAsync(
-            $"setSideAnswer({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(markdown)}, {JsonSerializer.Serialize(error)})");
+        return BuildPageAsync(
+            () => $"setSideAnswer({JsonSerializer.Serialize(id)}, {JsonSerializer.Serialize(markdown)}, {JsonSerializer.Serialize(error)})", key: SideAnswerKey);
     }
 
     public Task ClearAllAsync()
     {
-        return ExecuteOrQueueAsync("clearAll()");
+        // Nothing drawn so far is needed again, except in its colors.
+        _log.Clear(keptKey: ThemeKey);
+        return BuildPageAsync(() => "clearAll()", key: "clear");
     }
 
     /// <summary>
@@ -806,7 +768,7 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task EndActivityAsync()
     {
-        return ExecuteOrQueueAsync("endActivity()");
+        return BuildPageAsync(() => "endActivity()");
     }
 
     public Task LoadMessagesAsync(IEnumerable<ChatMessageData> messages)
@@ -815,8 +777,11 @@ public partial class ChatWebView : UserControl
         // so this is the call that would have gone out inline. The list is taken
         // now, the images are written when the script runs.
         var snapshot = messages.ToList();
-        return ExecuteOrQueueAsync(() =>
-            $"loadMessages({JsonSerializer.Serialize(snapshot.Select(MaterializeImages))})");
+        return BuildPageAsync(() =>
+        {
+            snapshot = snapshot.Select(MaterializeImages).ToList();
+            return $"loadMessages({JsonSerializer.Serialize(snapshot)})";
+        });
     }
 
     /// <summary>
@@ -827,7 +792,7 @@ public partial class ChatWebView : UserControl
     public Task OpenFindAsync()
     {
         WebView.Focus();
-        return ExecuteOrQueueAsync("openFind()");
+        return ActOnPageAsync("openFind()");
     }
 
     /// <summary>
@@ -837,7 +802,7 @@ public partial class ChatWebView : UserControl
     public Task FindNextAsync(int direction)
     {
         WebView.Focus();
-        return ExecuteOrQueueAsync($"findNext({(direction < 0 ? -1 : 1)})");
+        return ActOnPageAsync($"findNext({(direction < 0 ? -1 : 1)})");
     }
 
     /// <summary>
@@ -846,51 +811,14 @@ public partial class ChatWebView : UserControl
     /// </summary>
     public Task RevealMessageAsync(string id)
     {
-        return ExecuteOrQueueAsync(
+        return ActOnPageAsync(
             $"revealMessage({JsonSerializer.Serialize(id)})");
     }
 
     public Task SetThemeColorsAsync(Dictionary<string, string> colors)
     {
+        ApplyNoticeColors(colors);
         var json = JsonSerializer.Serialize(colors);
-        return ExecuteOrQueueAsync($"setThemeColors({json})");
-    }
-
-    private Task ExecuteOrQueueAsync(string script) => ExecuteOrQueueAsync(() => script);
-
-    /// <summary>
-    /// Runs the script now, or builds and runs it once the page is up. The
-    /// factory is called at that later point, so anything the script needs from
-    /// the initialized WebView — the image host folder above all — is in place
-    /// by the time it is read.
-    /// </summary>
-    private Task ExecuteOrQueueAsync(Func<string> script)
-    {
-        if (_isWebViewReady)
-        {
-            return ExecuteScriptSafeAsync(script());
-        }
-
-        var tcs = new TaskCompletionSource<bool>();
-        _pendingOps.Enqueue(async () =>
-        {
-            // The caller awaits this task, and building the script can now throw
-            // where before it could not, so completion is in a finally.
-            try { await ExecuteScriptSafeAsync(script()); }
-            finally { tcs.TrySetResult(true); }
-        });
-        return tcs.Task;
-    }
-
-    private async Task ExecuteScriptSafeAsync(string script)
-    {
-        try
-        {
-            await WebView.ExecuteScriptAsync(script);
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "[ChatWebView] Script execution failed: {Script}", script);
-        }
+        return BuildPageAsync(() => $"setThemeColors({json})", key: ThemeKey);
     }
 }
