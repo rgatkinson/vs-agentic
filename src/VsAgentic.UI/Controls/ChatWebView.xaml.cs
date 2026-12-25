@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Web.WebView2.Core;
 using VsAgentic.Services.Abstractions;
+using VsAgentic.Services.Services;
 using VsAgentic.UI.ViewModels;
 
 namespace VsAgentic.UI.Controls;
@@ -20,10 +21,11 @@ public partial class ChatWebView : UserControl
 {
     /// <summary>
     /// Raised when the user clicks a file path link in rendered content, or
-    /// picks an item from its right-click menu. The string argument is the raw
-    /// path (possibly with :line suffix).
+    /// picks an item from its right-click menu. The arguments are the chat view
+    /// the link is in, which decides the folder a relative path starts from,
+    /// and the raw path (possibly with :line suffix).
     /// </summary>
-    public static event Action<string, FileLinkAction>? FileLinkRequested;
+    public static event Action<ChatWebView, string, FileLinkAction>? FileLinkRequested;
 
     /// <summary>
     /// Set by the host once its DI container is up. The control is created by
@@ -147,6 +149,7 @@ public partial class ChatWebView : UserControl
             WebView.NavigationCompleted += OnNavigationCompleted;
             WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
             WebView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
+            WebView.CoreWebView2.NavigationStarting += OnNavigationStarting;
 
             var html = LoadHtmlTemplate();
             WebView.NavigateToString(html);
@@ -578,7 +581,20 @@ public partial class ChatWebView : UserControl
     }
 
     /// <summary>
-    /// Markdown links are rendered with target="_blank", so a click on one
+    /// Keeps the chat page in place. The one navigation it makes is the load
+    /// at start-up; anything later (a link or a form in HTML Claude wrote)
+    /// would replace the transcript, and every message after it would be lost.
+    /// </summary>
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (!_isWebViewReady) return;
+
+        e.Cancel = true;
+        Logger.LogInformation("[ChatWebView] Blocked a navigation away from the chat page.");
+    }
+
+    /// <summary>
+    /// Web links are rendered with target="_blank", so a click on one
     /// arrives here as a request for a new window. See
     /// <see cref="OpenWebLinksInDefaultBrowser"/> for what happens to it.
     /// </summary>
@@ -586,28 +602,19 @@ public partial class ChatWebView : UserControl
     {
         if (!e.IsUserInitiated || !OpenWebLinksInDefaultBrowser()) return;
 
-        // Only these schemes go to the shell. The chat shows text the model
-        // wrote, and that can echo whatever a web page or file put in front of
-        // it; a scheme such as ms-msdt: or search-ms: handed to ShellExecute
-        // starts a local program rather than a browser.
-        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || !IsWebLinkScheme(uri.Scheme)) return;
+        if (WebLink.ForShell(e.Uri) is not { } link) return;
 
         try
         {
-            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+            Process.Start(new ProcessStartInfo(link) { UseShellExecute = true })?.Dispose();
             e.Handled = true;
         }
         catch (Exception ex)
         {
             // Not handled, so WebView2 still opens the link in its own window.
-            Logger.LogWarning(ex, "[ChatWebView] Could not open {Uri} in the default browser.", uri.AbsoluteUri);
+            Logger.LogWarning(ex, "[ChatWebView] Could not open {Uri} in the default browser.", link);
         }
     }
-
-    private static bool IsWebLinkScheme(string scheme) =>
-        string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase);
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -631,7 +638,7 @@ public partial class ChatWebView : UserControl
                     _ => (FileLinkAction?)null,
                 };
                 if (!string.IsNullOrEmpty(path) && action.HasValue)
-                    FileLinkRequested?.Invoke(path!, action.Value);
+                    FileLinkRequested?.Invoke(this, path!, action.Value);
             }
             else if (type == "zoom")
             {

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
@@ -11,20 +12,27 @@ namespace VsAgentic.UI.ViewModels;
 /// </summary>
 public partial class BackgroundTaskItemViewModel : ObservableObject
 {
-    // A tooltip has room for a screenful, not for the 8 KiB the CLI returns.
+    // A tooltip has room for a screenful, not for the 8 KiB the CLI returns,
+    // nor for a whole script above it.
     private const int OutputLines = 20;
+    private const int CommandLines = 20;
+
+    // The tooltip wraps, so a command of one long line needs a limit as well.
+    private const int CommandChars = 2000;
 
     private readonly IChatService _chatService;
     private readonly ILogger _logger;
+    private readonly string _label;
 
     public BackgroundTaskItemViewModel(BackgroundTask task, IChatService chatService, ILogger logger)
     {
         Id = task.Id;
         Description = task.Description;
         IsShell = task.IsShell;
+        _label = task.Label ?? task.Description;
         _chatService = chatService;
         _logger = logger;
-        _toolTipText = task.Description;
+        _toolTipText = Head(task.Description);
     }
 
     public string Id { get; }
@@ -41,10 +49,15 @@ public partial class BackgroundTaskItemViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(DisplayText))]
     private string? _summary;
 
-    /// <summary>The row's text: the description, then the latest summary.</summary>
-    public string DisplayText => Summary is null
-        ? "Running in background: " + Description
-        : "Running in background: " + Description + " · " + Summary;
+    /// <summary>
+    /// The row's text on one line: the description, or the label of a command
+    /// that has none, then the latest summary.
+    /// </summary>
+    public string DisplayText => OneLine(Summary is null
+        ? "Running in background: " + _label
+        : "Running in background: " + _label + " · " + Summary);
+
+    private static string OneLine(string text) => Regex.Replace(text, @"\s+", " ").Trim();
 
     // The row is cut to its width; the tooltip has room for the whole line.
     partial void OnSummaryChanged(string? value)
@@ -53,7 +66,8 @@ public partial class BackgroundTaskItemViewModel : ObservableObject
     }
 
     /// <summary>
-    /// The description, and for a shell command the last lines it wrote, as
+    /// The description, which is the command itself (its first lines) when
+    /// Claude gave none, and for a shell command the last lines it wrote, as
     /// of the last time the tooltip opened.
     /// </summary>
     [ObservableProperty]
@@ -100,7 +114,14 @@ public partial class BackgroundTaskItemViewModel : ObservableObject
         }
         if (output is null) return;
 
-        ToolTipText = Description + "\n\n" + Tail(output);
+        ToolTipText = Head(Description) + "\n\n" + Tail(output);
+    }
+
+    private static string Head(string description)
+    {
+        var lines = description.Replace("\r\n", "\n").Split('\n');
+        var head = lines.Length > CommandLines ? string.Join("\n", lines.Take(CommandLines)) + "\n…" : description;
+        return head.Length > CommandChars ? head.Substring(0, CommandChars) + "…" : head;
     }
 
     private static string Tail(BackgroundTaskOutput output)

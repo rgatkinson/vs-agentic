@@ -73,9 +73,10 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     private ReviewFindingsTable? _reviewFindings;
 
     // For "Add to VsAgentic Chat" and "Fix in VsAgentic Chat": the chat the
-    // user was in last, and what waits for a window still being opened.
+    // user was in last, and what waits for a window still being opened, by the
+    // id of the session it is for.
     private string? _lastActiveSessionId;
-    private Action<ChatSessionControl>? _pendingDelivery;
+    private readonly Dictionary<string, Action<ChatSessionControl>> _pendingDeliveries = new(StringComparer.Ordinal);
 
     /// <summary>
     /// A chat window and what it was opened on. Its workspace is fixed when it
@@ -313,6 +314,11 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         if (await GetServiceAsync(typeof(SVsSolution)) is IVsSolution solutionService)
         {
             solutionService.AdviseSolutionEvents(this, out _solutionEventsCookie);
+
+            // A solution that opened since the folder was read above raised its
+            // event before anyone listened. Does nothing when it is the same.
+            await SwitchWorkspaceAsync(GetSolutionDirectory()
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         }
 
         Initialized?.Invoke();
@@ -430,7 +436,6 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         _attention = new AttentionNotifier(
             optionsPage,
             toast,
-            GetSolutionName,
             session => OpenOrActivateSessionAsync(session),
             LogFailure);
     }
@@ -563,7 +568,15 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         {
             var optionsPage = (VsAgenticOptionsPage?)GetDialogPage(typeof(VsAgenticOptionsPage));
             var keepDays = optionsPage?.KeepActivityDays ?? 30;
-            await _sessionStore.PurgeOldSessionsAsync(folder, keepDays);
+
+            // An open chat is in use however old its last turn is. Its row in
+            // the list would not show that it was archived either, and the
+            // next clean-up would delete it.
+            var open = _openChats.Values
+                .Where(c => !c.IsClosed && c.Session.PersistedId.HasValue && SameWorkspace(c.WorkspaceFolder, folder))
+                .Select(c => c.Session.PersistedId!.Value)
+                .ToList();
+            await _sessionStore.PurgeOldSessionsAsync(folder, keepDays, open);
         }
         catch (Exception ex)
         {
@@ -902,20 +915,28 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         if (_instance is null) return;
 
         await _instance.JoinableTaskFactory.SwitchToMainThreadAsync();
-        _instance._pendingDelivery = delivery;
 
         var sessions = _instance._sessionListViewModel;
         if (_instance._lastActiveSessionId is { } id &&
             _instance._openChats.TryGetValue(id, out var chat) && !chat.IsClosed &&
             sessions?.Sessions.FirstOrDefault(s => s.Id == id) is { } session)
         {
+            _instance._pendingDeliveries[session.Id] = delivery;
             await OpenOrActivateSessionAsync(session);
         }
         else if (sessions is not null)
         {
             // Opens through SessionOpenRequested, which delivers the context
             // once the window is up.
-            await sessions.NewSessionAsync();
+            var created = await sessions.NewSessionAsync();
+            _instance._pendingDeliveries[created.Id] = delivery;
+
+            // That open is dropped while another chat is still opening. This
+            // one has something to deliver, so it waits for its turn.
+            if (_instance.FindOpenChat(created) is null)
+                await OpenOrActivateSessionAsync(created, waitForOtherOpen: true);
+            else
+                _instance.DeliverPendingEditorContext(created.Id);
         }
     }
 
@@ -923,7 +944,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     {
         ThreadHelper.ThrowIfNotOnUIThread();
 
-        if (_pendingDelivery is not { } delivery ||
+        if (!_pendingDeliveries.TryGetValue(sessionId, out var delivery) ||
             !_openChats.TryGetValue(sessionId, out var chat) ||
             chat.IsClosed ||
             chat.Window is not { } window)
@@ -931,7 +952,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             return;
         }
 
-        _pendingDelivery = null;
+        _pendingDeliveries.Remove(sessionId);
         delivery(window.ChatControl);
     }
 
@@ -990,7 +1011,12 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     private static string? Usable(string? text) =>
         string.IsNullOrWhiteSpace(text) || text!.Length > MaxLineTextLength ? null : text;
 
-    private static async Task OpenOrActivateSessionAsync(SessionInfo session)
+    /// <param name="session">The session to show.</param>
+    /// <param name="waitForOtherOpen">
+    /// Waits while another chat window is being opened. Without it the call
+    /// does nothing then.
+    /// </param>
+    private static async Task OpenOrActivateSessionAsync(SessionInfo session, bool waitForOtherOpen = false)
     {
         if (_instance is not { } package) return;
 
@@ -1024,8 +1050,16 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         // Serialize with a gate so we never create multiple windows concurrently
         // (concurrent WebView2 init deadlocks the UI thread).
         // Use WaitAsync(0) to drop rapid clicks rather than queue them up.
-        if (!await _openSessionGate.WaitAsync(0))
+        if (!await _openSessionGate.WaitAsync(waitForOtherOpen ? Timeout.Infinite : 0))
             return;
+
+        // Opened by a click while this call waited: one window is enough.
+        if (package.FindOpenChat(session) is not null)
+        {
+            _openSessionGate.Release();
+            await OpenOrActivateSessionAsync(session);
+            return;
+        }
 
         OpenChat? chat = null;
         // Until the window's Closed handler is subscribed, nothing else will
@@ -1039,6 +1073,12 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
                 ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             chat = new OpenChat(session, folder, package._nextWindowId++);
             package._openChats[session.Id] = chat;
+
+            // For its notifications. Read now, while the solution is the
+            // chat's own; a row of the previous workspace has only its folder.
+            var solutionName = package.SameWorkspace(folder, package._solutionDirectory)
+                ? package.GetSolutionName()
+                : Path.GetFileName(folder.TrimEnd('\\', '/'));
             Log.Information("[Chats] Opening session {PersistedId} of {Folder} in window {WindowId}",
                 session.PersistedId, folder, chat.WindowId);
 
@@ -1149,7 +1189,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
                 // Link the view model to its session entry so cost updates flow back to the list
                 viewModel.SessionInfo = session;
                 viewModel.HasCustomTitle = session.HasCustomTitle;
-                package._attention?.Track(viewModel, session);
+                package._attention?.Track(viewModel, session, solutionName);
 
                 session.PropertyChanged += onSessionChanged;
 
@@ -1210,9 +1250,9 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         finally
         {
             // Whatever waited for this window has had its chance. An open that
-            // failed or was closed must not leave it for the next chat to open,
-            // which may be another session in another workspace.
-            package._pendingDelivery = null;
+            // failed or was closed must not leave it for the next time the
+            // session is opened. What waits for another chat stays.
+            package._pendingDeliveries.Remove(session.Id);
             _openSessionGate.Release();
         }
     }
@@ -1315,7 +1355,8 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     /// running (see <see cref="HasRunningWork"/>). Closing and reopening a
     /// solution runs this twice, through the user profile and back; a chat
     /// kept open through that gets its own row back in the list, so the list
-    /// and the window stay one session.
+    /// and the window stay one session. The old rows can be clicked until the
+    /// new ones are read, so a chat opened in between is closed after that.
     /// </summary>
     private async Task SwitchWorkspaceAsync(string newSolutionDirectory)
     {
@@ -1329,28 +1370,24 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
 
         try
         {
-            // A copy, because closing a window removes it from _openChats.
-            foreach (var chat in _openChats.Values.ToList())
-            {
-                if (chat.IsClosed || SameWorkspace(chat.WorkspaceFolder, newSolutionDirectory))
-                    continue;
-
-                if (HasRunningWork(chat.ViewModel))
-                {
-                    Log.Information("[Workspace] Keeping session {PersistedId} of {Folder} open: it has work running",
-                        chat.Session.PersistedId, chat.WorkspaceFolder);
-                    continue;
-                }
-
-                Log.Information("[Workspace] Closing idle session {PersistedId} of {Folder}",
-                    chat.Session.PersistedId, chat.WorkspaceFolder);
-                CloseChatWindow(chat);
-            }
+            // Copies, because closing a window removes it from _openChats.
+            var openBefore = _openChats.Values.ToList();
+            foreach (var chat in openBefore)
+                CloseIfIdleElsewhere(chat, newSolutionDirectory);
 
             // Switch to the new workspace
             _solutionDirectory = newSolutionDirectory;
 
-            await store.EnsureWorkspaceAsync(newSolutionDirectory);
+            try
+            {
+                await store.EnsureWorkspaceAsync(newSolutionDirectory);
+            }
+            catch (Exception ex)
+            {
+                // The list switches all the same. Otherwise new chats would run
+                // in the previous folder; without a store they only go unsaved.
+                Log.Error(ex, "[Workspace] Could not create the session folder of {Folder}", newSolutionDirectory);
+            }
             if (generation != _workspaceGeneration) return;
 
             // The clean-up at start-up only covered the folder known when the
@@ -1359,8 +1396,27 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             await PurgeOldSessionsAsync(newSolutionDirectory);
             if (generation != _workspaceGeneration) return;
 
-            if (await list.LoadSessionsAsync(store, newSolutionDirectory, id => FindOpenChat(newSolutionDirectory, id)?.Session))
-                Log.Information("[Workspace] Showing the sessions of {Folder}", newSolutionDirectory);
+            try
+            {
+                if (await list.LoadSessionsAsync(store, newSolutionDirectory, id => FindOpenChat(newSolutionDirectory, id)?.Session))
+                    Log.Information("[Workspace] Showing the sessions of {Folder}", newSolutionDirectory);
+            }
+            finally
+            {
+                // The old rows are gone, also when the new ones could not be
+                // read. A chat kept above stays, even if its work ended since:
+                // the user has not seen the result yet.
+                if (generation == _workspaceGeneration)
+                {
+                    foreach (var chat in _openChats.Values.Except(openBefore).ToList())
+                    {
+                        // Something is written in it, or on its way there from
+                        // "Fix in VsAgentic Chat". Closing would lose that.
+                        if (HasUnsentInput(chat)) continue;
+                        CloseIfIdleElsewhere(chat, newSolutionDirectory);
+                    }
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -1369,6 +1425,33 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             Log.Error(ex, "[Workspace] Could not switch to {Folder}", newSolutionDirectory);
         }
     }
+
+    /// <summary>
+    /// Closes a chat of another workspace than <paramref name="solutionDirectory"/>,
+    /// unless it has work running.
+    /// </summary>
+    private void CloseIfIdleElsewhere(OpenChat chat, string solutionDirectory)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        if (chat.IsClosed || SameWorkspace(chat.WorkspaceFolder, solutionDirectory)) return;
+
+        if (HasRunningWork(chat.ViewModel))
+        {
+            Log.Information("[Workspace] Keeping session {PersistedId} of {Folder} open: it has work running",
+                chat.Session.PersistedId, chat.WorkspaceFolder);
+            return;
+        }
+
+        Log.Information("[Workspace] Closing idle session {PersistedId} of {Folder}",
+            chat.Session.PersistedId, chat.WorkspaceFolder);
+        CloseChatWindow(chat);
+    }
+
+    private bool HasUnsentInput(OpenChat chat) =>
+        _pendingDeliveries.ContainsKey(chat.Session.Id)
+        || (chat.ViewModel is { } viewModel
+            && (!string.IsNullOrWhiteSpace(viewModel.InputText) || viewModel.PendingAttachments.Count > 0));
 
     // --- IVsSolutionEvents implementation ---
 
@@ -1403,11 +1486,15 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     int IVsSolutionEvents.OnBeforeUnloadProject(IVsHierarchy pRealHierarchy, IVsHierarchy pStubHierarchy) => Microsoft.VisualStudio.VSConstants.S_OK;
     int IVsSolutionEvents.OnQueryCloseSolution(object pUnkReserved, ref int pfCancel) => Microsoft.VisualStudio.VSConstants.S_OK;
 
-    private void OnFileLinkRequested(string rawPath, FileLinkAction action)
+    private void OnFileLinkRequested(ChatWebView view, string rawPath, FileLinkAction action)
     {
         _ = JoinableTaskFactory.RunAsync(async () =>
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            // The chat can be one of another solution, kept open by its work.
+            var folder = _openChats.Values.FirstOrDefault(c => ReferenceEquals(c.Window?.ChatControl.ChatWebView, view))?.WorkspaceFolder
+                ?? _solutionDirectory;
 
             // Parse optional :line suffix (e.g. "file.cs:42" or "file.cs:42-51")
             int line = 0;
@@ -1429,7 +1516,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             // Normalize forward slashes
             filePath = filePath.Replace('/', '\\');
 
-            var resolved = ResolveLinkedPath(filePath);
+            var resolved = ResolveLinkedPath(filePath, folder);
             if (resolved is null)
             {
                 // Say so where the user can see it. A click that does nothing
@@ -1488,13 +1575,13 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
 
     /// <summary>
     /// Finds the file or folder a link in the chat points at, or null if there
-    /// is none. The CLI runs in the solution directory, but the model often
+    /// is none. The CLI runs in the chat's workspace folder, but the model often
     /// writes a path relative to the repository root, which can sit above it
     /// (a solution kept in src\, say). So a relative path is also tried against
     /// each parent up to the repository root. Outside a repository only the
-    /// solution directory counts: further up, a match would be a coincidence.
+    /// workspace folder counts: further up, a match would be a coincidence.
     /// </summary>
-    private string? ResolveLinkedPath(string path)
+    private static string? ResolveLinkedPath(string path, string? workspaceFolder)
     {
         try
         {
@@ -1507,9 +1594,9 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             if (Path.IsPathRooted(path))
                 return PathExists(path) ? Path.GetFullPath(path) : null;
 
-            if (_solutionDirectory is null) return null;
+            if (workspaceFolder is null) return null;
 
-            var start = new DirectoryInfo(_solutionDirectory);
+            var start = new DirectoryInfo(workspaceFolder);
             var stop = FindRepositoryRoot(start) ?? start;
             for (var dir = start; dir is not null; dir = dir.Parent)
             {

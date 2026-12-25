@@ -35,6 +35,7 @@ Settings are available in the Visual Studio **Tools → Options → VsAgentic** 
 - **Model** / **Reasoning effort** — remembered from the model button under the chat input
 - **Show thinking summaries** — show a **Thinking** step with a short summary of what Claude thought before it answered (on by default)
 - **Use my user MCP servers** — also load the MCP servers you added with `claude mcp add --scope user`. Servers from a repository's `.mcp.json` are never loaded, so opening a repository never starts a server it defines. Servers that do not connect are listed in the chat
+- **Use Chrome browser** — let Claude open pages, click and fill in forms in your own Chrome, signed in as you, through the Claude in Chrome extension (off by default). The extension must be installed and signed in to the same Claude account as Claude Code, and Chrome must be running
 - **Background command limit** — most time Claude may give a shell command before the CLI stops it. The CLI allows 2 hours (`CliDefault`, the default); the other values raise this through `BASH_MAX_TIMEOUT_MS` for a background command (dev server, watcher) and for a foreground command alike
 - **Check for CLI updates** — show a banner when a newer Claude Code CLI is available. The banner offers to run `claude update`; nothing is installed without a click
 - **Check setup** — click **…** to check the CLI and its version, the sign-in, the Visual Studio tools, the chat view and your Claude Code settings files. Typing `/doctor` in a chat runs the same check. For a problem it can fix, the check offers a button: **Install Claude Code**, **Update Claude Code**, **Sign in**, or **Use this Claude Code** when `claude.exe` is on disk but not on Visual Studio's PATH
@@ -50,7 +51,8 @@ Settings are available in the Visual Studio **Tools → Options → VsAgentic** 
 - **Zoom (%)** — size of the chat text. Ctrl+mouse wheel, Ctrl+Plus and Ctrl+Minus in the chat change it too, and Ctrl+0 restores 100%
 - Signals for a chat that works, waits for you, or has finished: a spinner, a waving hand or a sparkle on the tab title, a pulse in the bar under the input, a Windows notification when Visual Studio is not the active window, and a flashing taskbar button. Each one can be turned off
 
-**Editor context, debugger and sessions**
+**Links, editor context, debugger and sessions**
+- **Open web links in the default browser** — a web or mail link clicked in the chat opens in your default browser or mail program (on by default). When off, it opens in a separate window that has none of your browser's sign-ins
 - **Suggest the active file and selection** — offer the file open in the editor and its selected lines as a chip above the chat input. Nothing is sent until you click the chip
 - **Let Claude read the debugger** — `Off` (default), `WhereItStopped` or `WhereItStoppedAndValues`. See [Visual Studio tools for Claude](#-visual-studio-tools-for-claude)
 - **Keep days of activity** — a session with no activity for this many days is archived, and an archived session is deleted after the same time (default 30; 0 turns the cleanup off)
@@ -314,6 +316,7 @@ src/VsAgentic.slnx
 ├── VsAgentic.Services/                     # Core service layer — CLI integration, session store, IDE tools
 ├── VsAgentic.Services.McpPermissionServer/ # MCP server that gives Claude the Visual Studio tools
 ├── VsAgentic.Services.Tests/               # Unit tests
+├── VsAgentic.Services.Tests.FakeCli/       # Stand-in for the Claude CLI that the unit tests start
 └── VsAgentic.Console/                      # Console host (for development & testing)
 ```
 

@@ -8,6 +8,14 @@ namespace VsAgentic.Services.Abstractions;
 public sealed record BackgroundTask(string Id, string Description, string? Type)
 {
     /// <summary>
+    /// What to show in place of <see cref="Description"/> when Claude gave a
+    /// command none and the CLI sent the command itself, for example
+    /// <c>command "npm test" from Fix the parser tests</c>. Null when Claude
+    /// described the task.
+    /// </summary>
+    public string? Label { get; init; }
+
+    /// <summary>
     /// Whether the task is a shell command. Only those write an output the
     /// user can read; a subagent's steps are in the transcript instead.
     /// </summary>

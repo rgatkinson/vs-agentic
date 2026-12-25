@@ -170,6 +170,10 @@ public partial class SessionListViewModel : ObservableObject
     // while it read the index does not replace the later one's list.
     private int _loadVersion;
 
+    // Counts the times the folder and the rows were replaced. A load counts
+    // here only once it has read the index, not when it starts.
+    private int _shownVersion;
+
     public ObservableCollection<SessionInfo> Sessions { get; } = new();
 
     public ICollectionView FilteredSessions { get; }
@@ -365,7 +369,9 @@ public partial class SessionListViewModel : ObservableObject
     /// one: the window is linked to it, so a new entry would be a second
     /// identity for the same chat, and opening it would open a second window
     /// on it. This is what happens when a solution is closed and reopened while
-    /// a chat in it is still working.
+    /// a chat in it is still working. The row goes where its last activity puts
+    /// it, which can be later than what the store has: that is saved when a
+    /// turn ends.
     /// </param>
     /// <remarks>
     /// The folder and the rows change together, after the index is read, so
@@ -401,15 +407,27 @@ public partial class SessionListViewModel : ObservableObject
     private void ShowWorkspace(ISessionStore sessionStore, string folderPath, IReadOnlyList<SessionEntry> entries,
                                Func<int, SessionInfo?>? findOpenSession)
     {
+        _shownVersion++;
         _sessionStore = sessionStore;
         _folderPath = folderPath;
         Sessions.Clear();
 
-        foreach (var entry in entries
-                     .OrderByDescending(e => e.IsPinned)
-                     .ThenByDescending(e => e.LastActivityUtc))
+        var rows = new List<SessionInfo>();
+        foreach (var entry in entries)
         {
-            var info = findOpenSession?.Invoke(entry.Id) ?? new SessionInfo
+            var lastActivity = entry.LastActivityUtc.ToLocalTime();
+            if (findOpenSession?.Invoke(entry.Id) is { } open)
+            {
+                if (open.LastActivity < lastActivity) open.LastActivity = lastActivity;
+
+                // Found for a term that may have changed since. The search
+                // below finds it again if it still applies.
+                open.SearchHit = null;
+                rows.Add(open);
+                continue;
+            }
+
+            rows.Add(new SessionInfo
             {
                 PersistedId = entry.Id,
                 WorkspaceFolder = folderPath,
@@ -417,11 +435,16 @@ public partial class SessionListViewModel : ObservableObject
                 HasCustomTitle = entry.TitleIsCustom,
                 IsPinned = entry.IsPinned,
                 IsArchived = entry.ArchivedUtc.HasValue,
-                LastActivity = entry.LastActivityUtc.ToLocalTime(),
+                LastActivity = lastActivity,
                 IsActive = false
-            };
+            });
+        }
 
-            Sessions.Add(info);
+        foreach (var row in rows
+                     .OrderByDescending(s => s.IsPinned)
+                     .ThenByDescending(s => s.LastActivity))
+        {
+            Sessions.Add(row);
         }
 
         // A new workspace brings new sessions, which the term in the box has
@@ -430,15 +453,19 @@ public partial class SessionListViewModel : ObservableObject
             _ = SearchContentAsync(SearchText);
     }
 
+    /// <summary>
+    /// Creates a session and asks for it to be opened.
+    /// </summary>
+    /// <returns>The entry it was opened with.</returns>
     [RelayCommand]
-    public async Task NewSessionAsync()
+    public async Task<SessionInfo> NewSessionAsync()
     {
         // A new session is never archived, so it would be created into a list
         // that cannot show it.
         ShowArchived = false;
 
         var folder = _folderPath;
-        var version = _loadVersion;
+        var version = _shownVersion;
         var session = new SessionInfo
         {
             Name = $"Chat {Sessions.Count + 1}",
@@ -456,11 +483,11 @@ public partial class SessionListViewModel : ObservableObject
             catch { /* best effort — session works in-memory even if persistence fails */ }
         }
 
-        // The list was loaded again while the session was created, by a
+        // The list was replaced while the session was created, by a
         // solution being opened or closed. The new list may already have a row
         // for it, read from the index; that row is the session then. If the list
         // now shows another workspace, the session opens without a row.
-        if (version != _loadVersion)
+        if (version != _shownVersion)
         {
             var listed = session.PersistedId is int id
                 ? Sessions.FirstOrDefault(s => s.PersistedId == id && SameFolder(s.WorkspaceFolder, folder))
@@ -469,13 +496,13 @@ public partial class SessionListViewModel : ObservableObject
             {
                 SelectedSession = listed;
                 SessionOpenRequested?.Invoke(listed);
-                return;
+                return listed;
             }
 
             if (!SameFolder(folder, _folderPath))
             {
                 SessionOpenRequested?.Invoke(session);
-                return;
+                return session;
             }
         }
 
@@ -483,6 +510,7 @@ public partial class SessionListViewModel : ObservableObject
         Sessions.Insert(Sessions.TakeWhile(s => s.IsPinned).Count(), session);
         SelectedSession = session;
         SessionOpenRequested?.Invoke(session);
+        return session;
     }
 
     private static bool SameFolder(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);

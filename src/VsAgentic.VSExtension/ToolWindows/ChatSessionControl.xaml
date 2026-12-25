@@ -2086,8 +2086,10 @@
              background. They outlive the turn, so this strip stays up between
              turns until the CLI reports them done. One row per task, each with
              its own Stop; a shell command's tooltip shows the end of its
-             output. The pulse uses opacity only, so it needs no accent color
-             from the theme. -->
+             output. Past six rows the list scrolls: the strip takes its height
+             before the prompts and the chat above it do, so without a limit
+             many tasks would leave them none. The pulse uses opacity only, so
+             it needs no accent color from the theme. -->
         <Border DockPanel.Dock="Bottom"
                 LayoutTransform="{StaticResource ChromeZoom}"
                 Margin="6,4,6,0"
@@ -2097,7 +2099,14 @@
                 BorderBrush="{DynamicResource {x:Static vs:VsBrushes.ToolWindowBorderKey}}"
                 Background="{DynamicResource {x:Static vs:VsBrushes.ToolWindowBackgroundKey}}"
                 Visibility="{Binding HasBackgroundTasks, Converter={StaticResource BoolToVis}}">
-            <ItemsControl ItemsSource="{Binding BackgroundTaskItems}" Focusable="False">
+            <ItemsControl ItemsSource="{Binding BackgroundTaskItems}" Focusable="False" MaxHeight="108">
+                <ItemsControl.Template>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </ItemsControl.Template>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <DockPanel>
@@ -2136,7 +2145,8 @@
                                     <ToolTip>
                                         <TextBlock Text="{Binding ToolTipText}"
                                                    FontFamily="Consolas"
-                                                   TextWrapping="NoWrap"/>
+                                                   MaxWidth="1200"
+                                                   TextWrapping="Wrap"/>
                                     </ToolTip>
                                 </TextBlock.ToolTip>
                             </TextBlock>

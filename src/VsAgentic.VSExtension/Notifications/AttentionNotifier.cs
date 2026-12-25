@@ -26,7 +26,6 @@ internal sealed class AttentionNotifier : IDisposable
 
     private readonly VsAgenticOptionsPage _options;
     private readonly WindowsToast? _toast;
-    private readonly Func<string?> _solutionName;
     private readonly Func<SessionInfo, Task> _openSession;
     private readonly Action<string, Exception?> _log;
     private readonly Dictionary<ChatSessionViewModel, Watch> _watches = new();
@@ -35,13 +34,11 @@ internal sealed class AttentionNotifier : IDisposable
     public AttentionNotifier(
         VsAgenticOptionsPage options,
         WindowsToast? toast,
-        Func<string?> solutionName,
         Func<SessionInfo, Task> openSession,
         Action<string, Exception?> log)
     {
         _options = options;
         _toast = toast;
-        _solutionName = solutionName;
         _openSession = openSession;
         _log = log;
 
@@ -54,11 +51,18 @@ internal sealed class AttentionNotifier : IDisposable
         }
     }
 
-    public void Track(ChatSessionViewModel viewModel, SessionInfo session)
+    /// <param name="viewModel">The chat to follow.</param>
+    /// <param name="session">Its entry in the session list.</param>
+    /// <param name="solutionName">
+    /// The solution the chat belongs to, named in its notifications. Not the
+    /// one that is open then: a chat with work running stays open after the
+    /// solution changes.
+    /// </param>
+    public void Track(ChatSessionViewModel viewModel, SessionInfo session, string? solutionName)
     {
         if (_watches.ContainsKey(viewModel)) return;
 
-        var watch = new Watch(viewModel, session, "vsagentic-" + session.Id);
+        var watch = new Watch(viewModel, session, solutionName, "vsagentic-" + session.Id);
         watch.Handler = (_, e) =>
         {
             if (e.PropertyName == nameof(ChatSessionViewModel.Activity))
@@ -124,7 +128,7 @@ internal sealed class AttentionNotifier : IDisposable
             : _options.NotifyWhenComplete;
         if (!enabled || _toast is null) return;
 
-        var solution = _solutionName();
+        var solution = watch.SolutionName;
         var attribution = string.IsNullOrEmpty(solution) ? "VsAgentic" : $"VsAgentic · {solution}";
         var session = watch.Session;
 
@@ -189,15 +193,17 @@ internal sealed class AttentionNotifier : IDisposable
 
     private sealed class Watch
     {
-        public Watch(ChatSessionViewModel viewModel, SessionInfo session, string tag)
+        public Watch(ChatSessionViewModel viewModel, SessionInfo session, string? solutionName, string tag)
         {
             ViewModel = viewModel;
             Session = session;
+            SolutionName = solutionName;
             Tag = tag;
         }
 
         public ChatSessionViewModel ViewModel { get; }
         public SessionInfo Session { get; }
+        public string? SolutionName { get; }
 
         /// <summary>Tag of the session's toast; a new toast replaces the old one.</summary>
         public string Tag { get; }

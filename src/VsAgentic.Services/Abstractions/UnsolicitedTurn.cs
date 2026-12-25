@@ -40,12 +40,17 @@ public enum UnsolicitedTurnSource
 /// task, the same id the end of the task was reported with
 /// (<see cref="IChatService.StepBackgroundStateChanged"/>). Null otherwise.
 /// </param>
+/// <param name="TaskLabel">
+/// What to call the task when its description is the command itself, because
+/// Claude gave it none. Null otherwise.
+/// </param>
 public sealed record UnsolicitedTurn(
     UnsolicitedTurnSource Source,
     string? TaskDescription = null,
     bool IsMonitor = false,
     bool TaskRuns = false,
-    string? EndedStepId = null)
+    string? EndedStepId = null,
+    string? TaskLabel = null)
 {
     public static readonly UnsolicitedTurn Unknown = new UnsolicitedTurn(UnsolicitedTurnSource.Unknown);
     public static readonly UnsolicitedTurn ScheduledCheck = new UnsolicitedTurn(UnsolicitedTurnSource.ScheduledCheck);

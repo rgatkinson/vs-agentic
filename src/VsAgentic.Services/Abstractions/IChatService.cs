@@ -285,12 +285,14 @@ public interface IChatService
     /// Raised when the work a tool step moved to the background starts or
     /// ends. Arguments: the step id (the same id the output listener used for
     /// the step), the new state, the CLI's summary when the work ended,
-    /// e.g. <c>Background command "…" failed with exit code 3</c>, and the
-    /// file the CLI wrote a shell command's output to (null for other work).
+    /// e.g. <c>Background command "…" failed with exit code 3</c>, the file the
+    /// CLI wrote a shell command's output to (null for other work), and what
+    /// to show in place of a summary that quotes a whole command, because
+    /// Claude gave it no description (null for every other summary).
     /// Can fire between turns. Raised on a background thread; hosts must
     /// marshal to the UI thread.
     /// </summary>
-    event Action<string, BackgroundStepState, string?, string?>? StepBackgroundStateChanged;
+    event Action<string, BackgroundStepState, string?, string?, string?>? StepBackgroundStateChanged;
 
     /// <summary>
     /// Raised when a step's command or subagent, still running in the

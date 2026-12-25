@@ -1142,7 +1142,12 @@ function linkifyFilePaths(container) {
         if (link.classList.contains('file-link')) continue; // already processed
         var href = link.getAttribute('href');
         if (!href) continue;
-        if (/^(https?|mailto|ftp|javascript):/i.test(href)) continue;
+        if (/^(https?|mailto|ftp|javascript):/i.test(href)) {
+            // Showdown gives a markdown link its target; one Claude wrote as
+            // HTML has none, and a click would load the site over the chat.
+            if (/^(https?|mailto):/i.test(href)) link.target = '_blank';
+            continue;
+        }
         link.classList.add('file-link');
         link.dataset.path = href;
         link.title = 'Open in editor';
@@ -1203,37 +1208,97 @@ function linkifyFilePaths(container) {
 // innermost open item whose text the line is indented at least as far as, or
 // the item whose paragraph it continues. A code fence moves with its item but
 // its lines are not read as markdown. A fence inside an item gets a blank line
-// before it, without which showdown renders the code inline. A blockquote is
-// re-indented on its own, without its "> " prefix.
+// before it, without which showdown renders the code inline, and one after it,
+// without which showdown joins the next line to the item. A quote inside an
+// item needs the blank line before it too. A blockquote outside a list is
+// re-indented on its own, without its "> " prefix. An HTML block is not read as
+// markdown by showdown, except for its code fences, so its lines stay as they
+// are. Inside an item showdown does read it as markdown, which only <pre> cannot
+// take: that ends the list, and a numbered list goes on with the next number.
+//
+// Two things showdown does not read at an item's indentation: a rule, which is
+// written as <hr />, and a link definition, which moves to the start of the line.
 function indentListsForShowdown(text) {
     function spaces(n) { return new Array(n + 1).join(' '); }
     function leadingSpaces(s) { return s.length - s.replace(/^ +/, '').length; }
-    function expandLeadingTabs(s) {
+    // `start` is the column `s` starts at; tab stops count from the line's start.
+    function expandLeadingTabs(s, start) {
         var ws = /^[ \t]*/.exec(s)[0];
         if (ws.indexOf('\t') < 0) return s;
-        var col = 0;
+        var col = start;
         for (var k = 0; k < ws.length; k++) col = ws.charAt(k) === '\t' ? col + 4 - col % 4 : col + 1;
-        return spaces(col) + s.slice(ws.length);
+        return spaces(col - start) + s.slice(ws.length);
+    }
+    // A quoted line without its ">" and the one column of space after it.
+    function unquote(s) {
+        var prefix = /^ {0,3}>/.exec(s)[0];
+        return expandLeadingTabs(s.slice(prefix.length), prefix.length).replace(/^ /, '');
     }
     // Move a line's indentation from column `from` to column `to`, keeping any
     // indentation beyond `from`. A line indented less than `from` loses all of it.
     function shiftLine(s, from, to) { return spaces(to) + s.slice(Math.min(from, leadingSpaces(s))); }
 
+    // The line that opens a code fence. Backticks that close again on the same
+    // line are inline code: "```npm test``` runs the tests".
+    var fenceOpener = /^ {0,3}(`{3,}(?!.*`)|~{3,})/;
+    // A link definition, with nothing else on the line: [1]: http://x.com "Title"
+    var linkDefinition = /^ {0,3}\[[^\]]+\]: *<?[^>\s]+>?(?: +["'(].+["')])? *$/;
+
+    // The tags showdown keeps as an HTML block, from the opening to the closing tag.
+    var htmlBlock = /^ {0,3}<(pre|div|h[1-6]|blockquote|table|dl|ol|ul|script|noscript|form|fieldset|iframe|math|style|section|header|footer|nav|article|aside|address|audio|canvas|figure|hgroup|output|video|details|p)\b[^>]*>/i;
+
     var lines = text.replace(/\r\n?/g, '\n').split('\n');
+
+    // Whether a line, without its container's indentation, closes the fence.
+    function closesFence(s, marker) {
+        var closer = /^ {0,3}(`{3,}|~{3,}) *$/.exec(s);
+        return !!closer && closer[1].charAt(0) === marker.charAt(0) && closer[1].length >= marker.length;
+    }
+    // The last line of the HTML block that starts at column `base` of line
+    // `start`, or -1 when none starts there or it is not closed (yet). A
+    // closing tag inside a code fence is code.
+    function htmlBlockEnd(start, base) {
+        var open = htmlBlock.exec(expandLeadingTabs(lines[start], 0).slice(base));
+        if (!open) return -1;
+        var tags = new RegExp('<(/?)' + open[1] + '\\b[^>]*>', 'gi');
+        var nesting = 0;
+        var inner = null;  // the marker of the fence the scan is in
+        for (var j = start; j < lines.length; j++) {
+            var s = lines[j].replace(/^[ \t]+/, '');
+            if (inner) {
+                if (closesFence(s, inner)) inner = null;
+                continue;
+            }
+            var innerOpener = fenceOpener.exec(s);
+            if (innerOpener) {
+                inner = innerOpener[1];
+                continue;
+            }
+            var tag;
+            tags.lastIndex = 0;
+            while ((tag = tags.exec(s)) !== null) {
+                nesting += tag[1] ? -1 : 1;
+                if (nesting === 0) return j;
+            }
+        }
+        return -1;
+    }
+
     var out = [];
     // The open list items, innermost last: { from: the column its text starts
     // at in the input, to: the column its sub-items and other lines get in the output }.
     var items = [];
     var fence = null;  // the open code fence: { marker: '```', from: column, to: column }
     var prevBlank = true;
+    var inQuote = false;  // the line above is part of a quote inside an item
     for (var i = 0; i < lines.length; i++) {
-        var line = expandLeadingTabs(lines[i]);
+        var line = expandLeadingTabs(lines[i], 0);
         var indent = leadingSpaces(line);
         if (fence) {
             out.push(shiftLine(line, fence.from, fence.to));
-            var closer = /^ {0,3}(`{3,}|~{3,}) *$/.exec(line.slice(Math.min(fence.from, indent)));
-            if (closer && closer[1].charAt(0) === fence.marker.charAt(0) && closer[1].length >= fence.marker.length) {
+            if (closesFence(line.slice(Math.min(fence.from, indent)), fence.marker)) {
                 fence = null;
+                if (items.length) out.push('');
                 prevBlank = true;  // no paragraph for the next line to continue
             }
             continue;
@@ -1241,28 +1306,64 @@ function indentListsForShowdown(text) {
         if (/^\s*$/.test(line)) {
             out.push('');
             prevBlank = true;
+            inQuote = false;
             continue;
         }
-        if (!items.length && indent <= 3 && line.charAt(indent) === '>') {
+        // HTML blocks, quotes, rules and definitions are read from where the
+        // text of the item the line belongs to starts: the innermost of the
+        // first `depth` items.
+        var base = 0;
+        var depth = 0;
+        for (; depth < items.length && items[depth].from <= indent; depth++) base = items[depth].from;
+        var htmlEnd = htmlBlockEnd(i, base);
+        if (htmlEnd >= 0 && (!depth || /^ {0,3}<pre\b/i.test(line.slice(base)))) {
+            if (items.length && !prevBlank) out.push('');
+            items.length = 0;
+            for (; i <= htmlEnd; i++) out.push(depth ? shiftLine(expandLeadingTabs(lines[i], 0), base, 0) : lines[i]);
+            i--;
+            prevBlank = true;
+            inQuote = false;
+            continue;
+        }
+        if (!depth && indent <= 3 && line.charAt(indent) === '>') {
+            // A quote at the start of the line ends the list above it.
+            if (items.length && !prevBlank) out.push('');
+            items.length = 0;
             var quoted = [];
-            for (; i < lines.length && /^ {0,3}>/.test(lines[i]); i++) quoted.push(lines[i].replace(/^ {0,3}> ?/, ''));
+            for (; i < lines.length && /^ {0,3}>/.test(lines[i]); i++) quoted.push(unquote(lines[i]));
             i--;
             indentListsForShowdown(quoted.join('\n')).split('\n').forEach(function (q) { out.push(q ? '> ' + q : '>'); });
             prevBlank = false;
+            inQuote = false;
             continue;
         }
-        var isBreak = /^ {0,3}([-*_])(?: *\1){2,} *$/.test(line);
+        var isBreak = /^ {0,3}([-*_])(?: *\1){2,} *$/.test(line.slice(base));
+        var isDefinition = items.length > 0 && linkDefinition.test(line.slice(base));
         var marker = isBreak ? null : /^( *)([*+-]|\d{1,9}\.)( +|$)/.exec(line);
         var top = items[items.length - 1];
         // A line continuing the paragraph above it, inside an item, may be
         // indented less than the item's text ("lazy continuation").
-        if (!marker && !isBreak && top && !prevBlank && indent < top.from && !/^ {0,3}(#|>|```|~~~|\|)/.test(line)) {
+        if (!marker && !isBreak && !isDefinition && top && !prevBlank && indent < top.from
+            && !/^ {0,3}[#>|]/.test(line) && !fenceOpener.test(line)) {
             out.push(spaces(top.to) + line.slice(indent));
             continue;
         }
         while (items.length && indent < items[items.length - 1].from) items.pop();
         top = items[items.length - 1];
         var to = top ? top.to : 0;
+        if (isDefinition) {
+            out.push(line.slice(indent));
+            continue;
+        }
+        // Dashes right under a line of text are a heading's underline, not a rule.
+        if (isBreak && top && (prevBlank || !/^ *-+ *$/.test(line))) {
+            if (!prevBlank) out.push('');
+            out.push(spaces(to) + '<hr />');
+            out.push('');
+            prevBlank = true;
+            inQuote = false;
+            continue;
+        }
         if (marker && (top || indent <= 3)) {
             // Text starts 1-4 spaces after the marker; with more, the text is
             // indented code and starts 1 space after it.
@@ -1275,7 +1376,7 @@ function indentListsForShowdown(text) {
             // blank line, so the marker goes on a line by itself. "* " stands
             // in for "- ": after a line of text, showdown reads a lone "- " as
             // a heading underline.
-            var itemOpener = /^(`{3,}|~{3,})/.exec(line.slice(itemFrom));
+            var itemOpener = fenceOpener.exec(line.slice(itemFrom));
             if (itemOpener) {
                 out.push(spaces(to) + (marker[2] === '-' ? '*' : marker[2]) + ' ');
                 out.push('');
@@ -1284,12 +1385,19 @@ function indentListsForShowdown(text) {
             } else {
                 out.push(spaces(to) + line.slice(indent));
             }
+            inQuote = line.charAt(itemFrom) === '>';
         } else {
             var from = top ? top.from : 0;
-            var opener = /^ {0,3}(`{3,}|~{3,})/.exec(line.slice(Math.min(from, indent)));
+            var opener = fenceOpener.exec(line.slice(Math.min(from, indent)));
+            var isQuote = top && /^ {0,3}>/.test(line.slice(from));
+            if (top && !prevBlank && (opener || (isQuote && !inQuote))) out.push('');
+            if (isQuote) inQuote = true;
             if (opener) {
-                if (top && !prevBlank) out.push('');
+                // The code starts at the fence's own column, which can be
+                // further in than the item's text.
+                from = indent;
                 fence = { marker: opener[1], from: from, to: to };
+                inQuote = false;
             }
             out.push(shiftLine(line, from, to));
         }
@@ -1728,8 +1836,10 @@ function isCheckMark(type, data) {
 // What the header of a block says, and how it counts what it holds.
 function checkKind(data) {
     if (data.ToolName === 'BackgroundUpdate') {
-        return { key: 'task:' + (data.Content || ''), name: data.Content || 'Background task',
-                 icon: '↳', unit: 'updates' };
+        // DisplayText stands in for a content that quotes a whole command,
+        // which is then the tooltip.
+        return { key: 'task:' + (data.Content || ''), name: data.DisplayText || data.Content || 'Background task',
+                 title: data.DisplayText ? data.Content : '', icon: '↳', unit: 'updates' };
     }
     return { key: 'check', name: 'Scheduled check', icon: '↻', unit: 'checks' };
 }
@@ -1755,6 +1865,7 @@ function createCheckBlock(kind) {
     icon.textContent = kind.icon;
     var label = document.createElement('span');
     label.className = 'check-label';
+    if (kind.title) label.title = kind.title;
     header.appendChild(arrow);
     header.appendChild(icon);
     header.appendChild(label);
@@ -2067,7 +2178,7 @@ function addMessage(id, type, dataJson) {
         icon.textContent = NOTICE_ICONS[data.Status] || NOTICE_ICONS.Info;
         var text = document.createElement('span');
         text.className = 'notice-text';
-        fillNoticeText(text, data.Content || '');
+        fillNoticeText(text, data.DisplayText || data.Content || '', data.Content);
         div.appendChild(icon);
         div.appendChild(text);
         // A shell command that ran in the background: the file the CLI wrote
@@ -2301,11 +2412,18 @@ var NOTICE_ICONS = { Success: '✓', Error: '✗', Info: '■' };
 // be a script many lines long: Background command "…" completed (exit code 0).
 // The notice keeps to one line: the quoted part shrinks to an ellipsis, the
 // words around it stay, and the whole text is the tooltip and what Copy takes.
-function fillNoticeText(text, content) {
+// For a command Claude gave no description, `content` has only the start of the
+// command and who ran it (DisplayText), and `full` is the CLI's line. Who ran it
+// shrinks with the command; both lines end with the same outcome, which stays.
+function fillNoticeText(text, content, full) {
     text.textContent = '';
-    text.title = content;
+    text.title = full || content;
     var first = content.indexOf('"');
     var last = content.lastIndexOf('"');
+    if (full && full !== content) {
+        var outcome = full.slice(full.lastIndexOf('"') + 1);
+        if (content.endsWith(outcome)) last = content.length - outcome.length;
+    }
     var parts = first >= 0 && last > first
         ? [content.slice(0, first + 1), content.slice(first + 1, last), content.slice(last)]
         : ['', content, ''];

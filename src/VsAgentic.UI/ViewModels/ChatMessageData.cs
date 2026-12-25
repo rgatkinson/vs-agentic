@@ -46,6 +46,13 @@ public class ChatMessageData
     public string? TaskStepId { get; init; }
 
     /// <summary>
+    /// On the same two, for a command Claude gave no description: shown in
+    /// place of <see cref="Content"/>, which quotes the whole command and
+    /// stays as the tooltip and what Copy takes. Null for every other row.
+    /// </summary>
+    public string? DisplayText { get; init; }
+
+    /// <summary>
     /// Data URIs for images attached to a user message, rendered inside the
     /// prompt block. Null when the message has none.
     /// </summary>

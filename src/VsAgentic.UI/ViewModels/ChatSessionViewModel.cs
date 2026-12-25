@@ -712,7 +712,8 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
                     AddUnsolicitedTurnMark(ScheduledCheckTool, "Scheduled check");
                     break;
                 case UnsolicitedTurnSource.BackgroundTask:
-                    AddUnsolicitedTurnMark(BackgroundUpdateTool, BackgroundUpdateLabel(turn), turn.EndedStepId);
+                    var (text, displayText) = BackgroundUpdateLabel(turn);
+                    AddUnsolicitedTurnMark(BackgroundUpdateTool, text, turn.EndedStepId, displayText);
                     break;
             }
         });
@@ -729,14 +730,17 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
 
     private const int MaxTaskLabelLength = 80;
 
-    private static string BackgroundUpdateLabel(UnsolicitedTurn turn)
+    // The mark's text, and what to show in its place when the description is a
+    // whole command: the text is then only the tooltip, with room for all of it.
+    private static (string Text, string? DisplayText) BackgroundUpdateLabel(UnsolicitedTurn turn)
     {
         var kind = turn.IsMonitor ? "Monitor" : "Background task";
         var description = turn.TaskDescription?.Trim();
-        if (string.IsNullOrEmpty(description)) return kind;
+        if (string.IsNullOrEmpty(description)) return (kind, null);
+        if (turn.TaskLabel is { } label) return (kind + " · " + description, kind + " · " + label);
         if (description!.Length > MaxTaskLabelLength)
             description = description.Substring(0, MaxTaskLabelLength - 1).TrimEnd() + "…";
-        return kind + " · " + description;
+        return (kind + " · " + description, null);
     }
 
     // Opens a turn the CLI started on its own for a check the model scheduled
@@ -748,7 +752,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
     // For a turn the end of a task started, the mark names the task's step,
     // as the line for the end of the task does; the web view then shows the
     // two as one line.
-    private void AddUnsolicitedTurnMark(string toolName, string text, string? endedStepId = null)
+    private void AddUnsolicitedTurnMark(string toolName, string text, string? endedStepId = null, string? displayText = null)
     {
         var id = $"check-{Guid.NewGuid():N}";
         var time = DateTime.Now.ToString("HH:mm");
@@ -769,7 +773,8 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             Title = time,
             Content = text,
             Status = OutputItemStatus.Info.ToString(),
-            TaskStepId = endedStepId
+            TaskStepId = endedStepId,
+            DisplayText = displayText
         });
         RequestScroll();
 
@@ -781,6 +786,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             Content = text,
             StatusText = OutputItemStatus.Info.ToString(),
             TaskStepId = endedStepId,
+            DisplayText = displayText,
             CreatedUtc = DateTime.UtcNow
         });
     }
@@ -827,14 +833,16 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
     // give. Unlike the mark it is saved with the session.
     //
     // A shell command's notice also carries the file the CLI wrote its output
-    // to, so the user can open the whole of it.
-    private void OnChatServiceStepBackgroundStateChanged(string stepId, BackgroundStepState state, string? summary, string? outputFile)
+    // to, so the user can open the whole of it. For a command Claude gave no
+    // description, it shows who ran it (displayText) rather than the command
+    // the summary quotes, which stays in the tooltip.
+    private void OnChatServiceStepBackgroundStateChanged(string stepId, BackgroundStepState state, string? summary, string? outputFile, string? displayText)
     {
         Dispatch(() =>
         {
             MessageBackgroundStateSet?.Invoke(stepId, state, summary);
             if (state != BackgroundStepState.Running)
-                AddNotice(state, string.IsNullOrWhiteSpace(summary) ? $"Background command {state.ToString().ToLowerInvariant()}." : summary!, outputFile, stepId);
+                AddNotice(state, string.IsNullOrWhiteSpace(summary) ? $"Background command {state.ToString().ToLowerInvariant()}." : summary!, outputFile, stepId, displayText);
         });
     }
 
@@ -1113,7 +1121,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void AddNotice(BackgroundStepState state, string text, string? outputFile = null, string? taskStepId = null)
+    private void AddNotice(BackgroundStepState state, string text, string? outputFile = null, string? taskStepId = null, string? displayText = null)
     {
         // The status picks the icon and color in the web view.
         var status = state switch
@@ -1140,7 +1148,8 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             Content = text,
             Body = outputFile,
             Status = status.ToString(),
-            TaskStepId = taskStepId
+            TaskStepId = taskStepId,
+            DisplayText = displayText
         });
         RequestScroll();
 
@@ -1151,6 +1160,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             Body = outputFile,
             StatusText = status.ToString(),
             TaskStepId = taskStepId,
+            DisplayText = displayText,
             CreatedUtc = DateTime.UtcNow
         });
     }
@@ -1690,6 +1700,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
                     // Only compared with the same id on another message, so it
                     // needs no mapping to the restored ids.
                     TaskStepId = msg.TaskStepId,
+                    DisplayText = msg.DisplayText,
                     ParentId = msg.ParentId is { } parent && restoredIds.TryGetValue(parent, out var restoredParent)
                         ? restoredParent
                         : null

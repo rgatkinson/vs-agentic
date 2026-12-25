@@ -49,8 +49,28 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
 
     private string? _cliSessionId;
     private decimal _cumulativeCostUsd;
-    private Task? _dispatcherTask;
+    private DispatcherRun? _dispatcher;
     private readonly object _dispatcherLock = new object();
+
+    // The dispatcher of the process stopped last. It clears up what that
+    // process left behind, and the next start waits for it.
+    private DispatcherRun? _endedDispatcher;
+
+    /// <summary>The dispatcher of one process.</summary>
+    private sealed class DispatcherRun
+    {
+        public DispatcherRun(CliControlChannel control) => Control = control;
+
+        public CliControlChannel Control { get; }
+        public Task Task { get; set; } = Task.CompletedTask;
+
+        /// <summary>
+        /// Set once what the process left behind has been taken, by the
+        /// dispatcher itself or by a start that gave up waiting for it. The
+        /// turns and tasks there are from then on belong to the next process.
+        /// </summary>
+        public volatile bool LeftoversTaken;
+    }
 
     // ── Token usage ───────────────────────────────────────────────────────
     // Accumulated from the usage block on each assistant event, then topped up
@@ -344,12 +364,13 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             if (applyPendingRestart && (_restartBeforeNextMessage || _promptsRestartPending) && !HasOpenTurns()
                 && Volatile.Read(ref _sideQuestionsInFlight) == 0)
             {
-                _host.Stop();
-                lock (_dispatcherLock) { _dispatcherTask = null; }
+                StopProcess();
                 _logger.LogInformation("[ClaudeCli] Restarting CLI to apply a settings change");
             }
 
             var wasRunning = _host.IsRunning;
+            if (!wasRunning)
+                await WaitForEndedDispatcherAsync(cancellationToken).ConfigureAwait(false);
             _host.SetResumeSessionId(_cliSessionId);
             await _host.EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
             if (!wasRunning)
@@ -578,7 +599,53 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     private void StopProcess()
     {
         _host.Stop();
-        lock (_dispatcherLock) { _dispatcherTask = null; }
+        lock (_dispatcherLock)
+        {
+            _endedDispatcher = _dispatcher ?? _endedDispatcher;
+            _dispatcher = null;
+        }
+    }
+
+    /// <summary>
+    /// How long a start waits for the dispatcher of the previous process.
+    /// Longer than a stopped CLI takes to end: up to 2 s for it to exit, and
+    /// 2 s more when something it started keeps its output open. Set by tests.
+    /// </summary>
+    internal TimeSpan EndedDispatcherTimeout { get; set; } = TimeSpan.FromSeconds(6);
+
+    /// <summary>
+    /// Waits until the dispatcher of the previous process has cleared up. The
+    /// turns, the background tasks and the steps it clears are shared: one
+    /// still at it while the next process runs would take that one's away, and
+    /// report a command as ended that has only just started. The wait costs
+    /// next to nothing, as a start waits for the old process to exit anyway.
+    /// From one that hangs, the start takes the clearing up over.
+    /// </summary>
+    private async Task WaitForEndedDispatcherAsync(CancellationToken cancellationToken)
+    {
+        DispatcherRun? ended;
+        // The current one, when the process ended on its own.
+        lock (_dispatcherLock) ended = _dispatcher ?? _endedDispatcher;
+        if (ended is null) return;
+
+        if (!ended.Task.IsCompleted
+            && await Task.WhenAny(ended.Task, Task.Delay(EndedDispatcherTimeout, cancellationToken)).ConfigureAwait(false) != ended.Task)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogWarning("[ClaudeCli] The dispatcher of the previous process is still running; starting the next one without waiting longer");
+
+            // Reported on another thread: whatever holds the dispatcher up
+            // could hold this start up as well.
+            if (TakeLeftovers(ended) is { } leftovers)
+                _ = Task.Run(() => ReportLeftovers(leftovers, exit: null));
+        }
+
+        lock (_dispatcherLock)
+        {
+            // Also one that still runs, or the new process would get none.
+            if (_dispatcher == ended) _dispatcher = null;
+            if (_endedDispatcher == ended) _endedDispatcher = null;
+        }
     }
 
     // The CLI writes the interrupted turn's result right after its answer to
@@ -686,7 +753,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     {
         if (endedTask is not null)
             return new UnsolicitedTurn(UnsolicitedTurnSource.BackgroundTask, endedTask.Description, endedTask.IsMonitor,
-                EndedStepId: endedTask.StepId);
+                EndedStepId: endedTask.StepId, TaskLabel: endedTask.Label);
 
         CliTask[] monitors;
         lock (_tasks) { monitors = _tasks.Values.Where(t => t.IsMonitor).ToArray(); }
@@ -725,7 +792,11 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             if (!ReferenceEquals(_cliTurn, turn)) return;
             _cliTurn = null;
         }
+        ReportCliTurnEnded(turn);
+    }
 
+    private void ReportCliTurnEnded(TurnState turn)
+    {
         FinalizeOpenBlocks(turn);
         turn.End();
         try { UnsolicitedTurnCompleted?.Invoke(); }
@@ -747,13 +818,14 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     {
         lock (_dispatcherLock)
         {
-            if (_dispatcherTask is { IsCompleted: false }) return;
-            var control = _control;
-            _dispatcherTask = Task.Run(() => DispatcherLoopAsync(control));
+            if (_dispatcher is { Task.IsCompleted: false }) return;
+            var run = new DispatcherRun(_control);
+            run.Task = Task.Run(() => DispatcherLoopAsync(run));
+            _dispatcher = run;
         }
     }
 
-    private async Task DispatcherLoopAsync(CliControlChannel control)
+    private async Task DispatcherLoopAsync(DispatcherRun run)
     {
         CliProcessExitedException? exit = null;
         try
@@ -763,6 +835,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             {
                 while (reader.TryRead(out var evt))
                 {
+                    // The next process has started. An event of this one would
+                    // be read as news of that one.
+                    if (run.LeftoversTaken) return;
+
                     try { await DispatchEventAsync(evt).ConfigureAwait(false); }
                     catch (Exception ex)
                     {
@@ -781,10 +857,78 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         }
         finally
         {
+            if (TakeLeftovers(run) is { } leftovers)
+                ReportLeftovers(leftovers, exit);
+        }
+    }
+
+    /// <summary>What a process that ended left open.</summary>
+    private sealed class Leftovers
+    {
+        public Leftovers(CliControlChannel control) => Control = control;
+
+        public CliControlChannel Control { get; }
+        public TurnState[] Turns = Array.Empty<TurnState>();
+        public TurnState? CliTurn;
+        public bool HadBackgroundTasks;
+        public string[] BackgroundSteps = Array.Empty<string>();
+        public StepStream[] Subagents = Array.Empty<StepStream>();
+        public List<RunningHook> Hooks = new List<RunningHook>();
+    }
+
+    /// <summary>
+    /// Takes what the process of <paramref name="run"/> left open out of the
+    /// state that the processes share, all of it before any of it is
+    /// reported: reporting calls handlers, which can take their time, and the
+    /// next process may start meanwhile. Null when it was already taken.
+    /// </summary>
+    private Leftovers? TakeLeftovers(DispatcherRun run)
+    {
+        lock (run)
+        {
+            if (run.LeftoversTaken) return null;
+            run.LeftoversTaken = true;
+
+            var left = new Leftovers(run.Control);
+            lock (_activeTurnLock)
+            {
+                left.Turns = _turns.ToArray();
+                _turns.Clear();
+                left.CliTurn = _cliTurn;
+                _cliTurn = null;
+                _scheduledWakeupPending = false;
+                _endedTaskPending = null;
+                _endedTaskForTurn = null;
+            }
+
+            // Background tasks are children of the CLI and end with it.
+            left.HadBackgroundTasks = _backgroundTasks.Count > 0;
+            _backgroundTasks = Array.Empty<BackgroundTask>();
+            lock (_runningBackgroundSteps)
+            {
+                left.BackgroundSteps = _runningBackgroundSteps.ToArray();
+                _runningBackgroundSteps.Clear();
+            }
+            lock (_tasks) { _tasks.Clear(); _monitorSteps.Clear(); }
+            _taskReader.Clear();
+
+            left.Subagents = _subagents.Values.ToArray();
+            _subagents.Clear();
+            left.Hooks = TakeRunningHooks(run.Control);
+            return left;
+        }
+    }
+
+    /// <summary>
+    /// Ends what a process left open. Touches only what was taken, so it can
+    /// run beside the next process.
+    /// </summary>
+    private void ReportLeftovers(Leftovers left, CliProcessExitedException? exit)
+    {
+        try
+        {
             // Process exited unexpectedly; tear down every open turn so callers unblock.
-            TurnState[] turns;
-            TurnState? cliTurn;
-            lock (_activeTurnLock) { turns = _turns.ToArray(); _turns.Clear(); cliTurn = _cliTurn; _scheduledWakeupPending = false; _endedTaskPending = null; _endedTaskForTurn = null; }
+            var turns = left.Turns;
             foreach (var turn in turns)
                 FinalizeOpenBlocks(turn);
 
@@ -792,34 +936,39 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             // crash, an older CLI refusing to start) would otherwise end the
             // turn with nothing on screen. Once, however many messages wait,
             // and also for a turn the CLI started on its own.
-            if (exit != null && (cliTurn != null || turns.Any(t => !t.ResultReceived)))
+            if (exit != null && (left.CliTurn != null || turns.Any(t => !t.ResultReceived)))
                 EmitFatalError(DescribeExit(exit));
 
             foreach (var turn in turns)
                 turn.End();
-            if (cliTurn != null)
-                EndCliTurn(cliTurn);
+            if (left.CliTurn != null)
+                ReportCliTurnEnded(left.CliTurn);
 
-            // Background tasks are children of the CLI and end with it.
-            SetBackgroundTasks(Array.Empty<BackgroundTask>());
+            if (left.HadBackgroundTasks)
+                RaiseBackgroundTasksChanged();
 
             // The work ends without a notification, so mark the steps here.
-            string[] cutOff;
-            lock (_runningBackgroundSteps)
-            {
-                cutOff = _runningBackgroundSteps.ToArray();
-                _runningBackgroundSteps.Clear();
-            }
-            lock (_tasks) { _tasks.Clear(); _monitorSteps.Clear(); }
-            foreach (var stepId in cutOff)
+            foreach (var stepId in left.BackgroundSteps)
                 RaiseStepBackgroundStateChanged(stepId, BackgroundStepState.Stopped, "Ended with the Claude CLI process.", null);
 
-            EndSubagents(includeBackground: true);
-            EndRunningHooks(control, exit != null ? "ended with the Claude CLI process" : "stopped");
+            foreach (var subagent in left.Subagents)
+                FinalizeOpenBlocks(subagent);
+            ReportHooksEnded(left.Hooks, exit != null ? "ended with the Claude CLI process" : "stopped");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[ClaudeCli] Could not end everything the previous process left open");
 
+            // Whoever waits for a turn must not wait for ever.
+            foreach (var turn in left.Turns)
+                turn.End();
+        }
+        finally
+        {
             // So is any answer it still owed us. Only this process's channel:
-            // a new process may already be running with requests of its own.
-            control.FailAll(ProcessExitedReason);
+            // a new process may already be running with requests of its own,
+            // when its start gave up waiting for this dispatcher.
+            left.Control.FailAll(ProcessExitedReason);
         }
     }
 
@@ -1366,7 +1515,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                     // A message cancelled in the queue owns no subagents; the
                     // running turn's go on.
                     if (turn.Started)
-                        EndSubagents(includeBackground: false);
+                        EndForegroundSubagents();
                     turn.End();
                 }
                 return;
@@ -1522,6 +1671,9 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         // Started by a subagent, which hears of its end; the main
         // conversation does not.
         public bool IsNested;
+
+        // What to call a command Claude gave no description. Null otherwise.
+        public string? Label;
     }
 
     // Ids of the Monitor steps of the main conversation. The task a Monitor
@@ -1529,7 +1681,11 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     // what it is. Guarded by _tasks.
     private readonly HashSet<string> _monitorSteps = new HashSet<string>(StringComparer.Ordinal);
 
-    public event Action<string, BackgroundStepState, string?, string?>? StepBackgroundStateChanged;
+    // Reads the list for BackgroundTasks. It takes note of the tool calls and
+    // the tasks started, to label the commands Claude gave no description.
+    private readonly BackgroundTaskReader _taskReader = new BackgroundTaskReader();
+
+    public event Action<string, BackgroundStepState, string?, string?, string?>? StepBackgroundStateChanged;
 
     public event Action<string>? StepCanMoveToBackground;
 
@@ -1537,6 +1693,8 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
 
     private void HandleTaskStarted(JsonElement evt)
     {
+        _taskReader.NoteTaskStarted(evt);
+
         var taskId = CliProcessInfo.ReadString(evt, "task_id");
         var toolUseId = CliProcessInfo.ReadString(evt, "tool_use_id");
         if (taskId is not null)
@@ -1550,6 +1708,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                     Description = CliProcessInfo.ReadString(evt, "description"),
                     IsMonitor = toolUseId is not null && _monitorSteps.Remove(toolUseId),
                     IsNested = CliProcessInfo.ReadString(evt, "parent_task_id") is not null,
+                    Label = _taskReader.LabelFor(evt, quoteAgent: true),
                 };
             }
         }
@@ -1675,12 +1834,18 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         if (state == BackgroundStepState.Stopped && summary is not null && summary == task?.Description)
             summary = "Stopped: " + summary;
 
+        // Where Claude gave a command no description, the line quotes the
+        // command itself. The chat shows who ran it instead.
+        var displayText = summary is not null && task is { Label: { } label, Description: { } command }
+            ? BackgroundTaskReader.EndLine(summary, command, label)
+            : null;
+
         // A subagent's output file holds nothing a user would read (it was
         // empty when measured); its steps are in the transcript.
         var outputFile = task?.Type == "local_bash" ? CliProcessInfo.ReadString(evt, "output_file") : null;
         if (string.IsNullOrEmpty(outputFile)) outputFile = null;
 
-        RaiseStepBackgroundStateChanged(toolUseId, state, summary, outputFile);
+        RaiseStepBackgroundStateChanged(toolUseId, state, summary, outputFile, displayText);
     }
 
     /// <summary>
@@ -1701,10 +1866,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         return $"{name} {outcome}";
     }
 
-    private void RaiseStepBackgroundStateChanged(string stepId, BackgroundStepState state, string? summary, string? outputFile)
+    private void RaiseStepBackgroundStateChanged(string stepId, BackgroundStepState state, string? summary, string? outputFile, string? displayText = null)
     {
         _logger.LogInformation("[ClaudeCli] Background step {Id}: {State}", stepId, state);
-        try { StepBackgroundStateChanged?.Invoke(stepId, state, summary, outputFile); }
+        try { StepBackgroundStateChanged?.Invoke(stepId, state, summary, outputFile, displayText); }
         catch (Exception ex) { _logger.LogError(ex, "[ClaudeCli] StepBackgroundStateChanged handler threw"); }
     }
 
@@ -1763,16 +1928,16 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     }
 
     /// <summary>
-    /// Closes the open steps of subagents that will send no more. At the end
-    /// of a turn those are the ones that ran in the foreground: a turn that
-    /// was stopped ends without their task notification. Background subagents
-    /// go on until the process exits.
+    /// Closes the open steps of subagents that will send no more at the end of
+    /// a turn. Those are the ones that ran in the foreground: a turn that was
+    /// stopped ends without their task notification. Background subagents go
+    /// on until the process exits (<see cref="TakeLeftovers"/>).
     /// </summary>
-    private void EndSubagents(bool includeBackground)
+    private void EndForegroundSubagents()
     {
         foreach (var entry in _subagents.ToList())
         {
-            if (entry.Value.InBackground && !includeBackground) continue;
+            if (entry.Value.InBackground) continue;
             FinalizeOpenBlocks(entry.Value);
             _subagents.TryRemove(entry.Key, out _);
         }
@@ -2258,9 +2423,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         _ = Task.Delay(HookLineDelay).ContinueWith(_ => ShowHookLine(hook), TaskScheduler.Default);
     }
 
-    // The line is opened, retitled and closed under _hooks: the timer that
-    // opens it and the dispatcher that closes it run on different threads,
-    // and the listener must see the start before the end. The listener only
+    // The line is opened and retitled under _hooks, and closed there or after
+    // the hook was taken out of it: the timer that opens it and the dispatcher
+    // that closes it run on different threads, and the listener must see the
+    // start before the end. The listener only
     // queues the change for the UI thread, so holding the lock costs nothing.
     private void ShowHookLine(RunningHook hook)
     {
@@ -2365,20 +2531,32 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     /// without waiting for them. A late <c>hook_response</c> then finds no
     /// hook and changes nothing.
     /// </summary>
-    private void EndRunningHooks(CliControlChannel control, string why)
+    private void EndRunningHooks(CliControlChannel control, string why) => ReportHooksEnded(TakeRunningHooks(control), why);
+
+    private List<RunningHook> TakeRunningHooks(CliControlChannel control)
     {
         lock (_hooks)
         {
-            foreach (var hook in _hooks.Values.Where(h => h.Control == control).ToList())
+            var hooks = _hooks.Values.Where(h => h.Control == control).ToList();
+            foreach (var hook in hooks)
             {
                 _hooks.Remove(hook.Id);
                 control.HookEnded(hook.Id);
-                _logger.LogInformation("[ClaudeCli] Start-up hook {Name} {Why}", hook.Name, why);
-                if (hook.Item is not { } item) continue;
-                item.Title = $"Start-up hook {hook.Name} {why}";
-                item.Status = OutputItemStatus.Info;
-                _outputListener.OnStepCompleted(item);
             }
+            return hooks;
+        }
+    }
+
+    // Outside the lock on _hooks, which the next process needs as well.
+    private void ReportHooksEnded(List<RunningHook> hooks, string why)
+    {
+        foreach (var hook in hooks)
+        {
+            _logger.LogInformation("[ClaudeCli] Start-up hook {Name} {Why}", hook.Name, why);
+            if (hook.Item is not { } item) continue;
+            item.Title = $"Start-up hook {hook.Name} {why}";
+            item.Status = OutputItemStatus.Info;
+            _outputListener.OnStepCompleted(item);
         }
     }
 
@@ -2696,30 +2874,29 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
 
     // The event carries the whole list of running tasks, not a change, so the
     // list is replaced each time. It arrives between turns as well.
-    private void HandleBackgroundTasksChanged(JsonElement evt)
-    {
-        var tasks = new List<BackgroundTask>();
-        if (evt.TryGetProperty("tasks", out var arr) && arr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var t in arr.EnumerateArray())
-            {
-                var id = t.TryGetProperty("task_id", out var ip) ? ip.GetString() : null;
-                if (string.IsNullOrEmpty(id)) continue;
-                var description = t.TryGetProperty("description", out var dp) ? dp.GetString() : null;
-                var type = t.TryGetProperty("task_type", out var tp) ? tp.GetString() : null;
-                tasks.Add(new BackgroundTask(id!, string.IsNullOrWhiteSpace(description) ? id! : description!, type));
-            }
-        }
-        SetBackgroundTasks(tasks);
-    }
+    private void HandleBackgroundTasksChanged(JsonElement evt) => SetBackgroundTasks(_taskReader.Read(evt));
 
     private void SetBackgroundTasks(IReadOnlyList<BackgroundTask> tasks)
     {
         if (tasks.Count == 0 && _backgroundTasks.Count == 0) return;
         _backgroundTasks = tasks;
         _logger.LogInformation("[ClaudeCli] Background tasks: {Count}", tasks.Count);
-        try { BackgroundTasksChanged?.Invoke(tasks); }
-        catch (Exception ex) { _logger.LogError(ex, "[ClaudeCli] BackgroundTasksChanged handler threw"); }
+        RaiseBackgroundTasksChanged();
+    }
+
+    // The dispatcher of a process that hung can come back here beside that of
+    // the next one. Raised again when the list changed meanwhile, so the last
+    // one the chat hears of is always the current one.
+    private void RaiseBackgroundTasksChanged()
+    {
+        IReadOnlyList<BackgroundTask> raised;
+        do
+        {
+            raised = _backgroundTasks;
+            try { BackgroundTasksChanged?.Invoke(raised); }
+            catch (Exception ex) { _logger.LogError(ex, "[ClaudeCli] BackgroundTasksChanged handler threw"); }
+        }
+        while (!ReferenceEquals(raised, _backgroundTasks));
     }
 
     private volatile IReadOnlyList<BackgroundTask> _backgroundTasks = Array.Empty<BackgroundTask>();
@@ -3013,6 +3190,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         SubagentLabel? agentLabel = null;
         if (block.TryGetProperty("input", out var input))
         {
+            _taskReader.NoteToolInput(input);
             if (toolName == "Agent" && input.TryGetProperty("description", out var descProp))
                 toolTitle = descProp.GetString() ?? toolTitle;
             if (toolName == "Agent")
@@ -3415,7 +3593,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             FinalizeOpenBlocks(t);
             t.ResultReceived = true;
         }
-        EndSubagents(includeBackground: false);
+        EndForegroundSubagents();
         ReadContextWindow(evt);
         // A refused call's tool result follows its permission_denied at once;
         // one still listed here had no step to mark.
@@ -4797,8 +4975,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         lock (_runningBackgroundSteps) { _runningBackgroundSteps.Clear(); }
         lock (_tasks) { _tasks.Clear(); _monitorSteps.Clear(); }
 
-        _host.Stop();
-        lock (_dispatcherLock) { _dispatcherTask = null; }
+        StopProcess();
 
         // A new conversation: what was allowed for the old one does not carry
         // over, and nothing has run without prompts in it yet.
@@ -4918,8 +5095,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         // call starts a fresh process that picks up the new credentials.
         try
         {
-            _host.Stop();
-            lock (_dispatcherLock) { _dispatcherTask = null; }
+            StopProcess();
         }
         catch (Exception ex)
         {
