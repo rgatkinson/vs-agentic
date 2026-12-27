@@ -109,6 +109,15 @@
                        MaxHeight="160"
                        TextWrapping="Wrap"/>
 
+            <!-- Why the CLI asks. Only some prompts have a reason, such as the
+                 safety check that asks in Bypass too. -->
+            <TextBlock Text="{Binding ReasonText}"
+                       Visibility="{Binding HasReason, Converter={StaticResource BoolToVis}}"
+                       FontSize="12"
+                       Foreground="{DynamicResource {x:Static vs:VsBrushes.ToolWindowTextKey}}"
+                       Margin="12,0,12,8"
+                       TextWrapping="Wrap"/>
+
             <!-- Initial state: the rules the session button would add, then
                  Allow / Allow for this session / Deny / Other... / View diff in a single
                  row. The session button and the line above it are hidden
