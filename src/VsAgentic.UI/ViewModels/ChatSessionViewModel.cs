@@ -2239,12 +2239,14 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             var isAi = item.ToolName == "AI";
             var isThinking = item.ToolName == "Thinking";
             var isAgent = item.ToolName == "Agent";
+            var isUpdate = item.ToolName == ProgressUpdateStep.ToolName;
 
             var type = isAi ? ChatItemType.Assistant
                      : isThinking ? ChatItemType.Thinking
+                     : isUpdate ? ChatItemType.Update
                      : ChatItemType.ToolStep;
 
-            var streaming = isAi || isAgent || isThinking;
+            var streaming = isAi || isAgent || isThinking || isUpdate;
             var expanderTitle = isThinking ? "Thinking..." : item.Title;
             var vm = new ChatItemViewModel
             {
@@ -2274,6 +2276,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
                 // line, which is what turns "Using Read" into something worth
                 // reading while the task is still going.
                 Body = type == ChatItemType.ToolStep ? item.Body : null,
+                DisplayText = item.DisplayText,
                 ParentId = item.ParentId
             });
 
@@ -2418,6 +2421,7 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
                     Title = vm.Title,
                     Body = vm.Body,
                     BodyMode = vm.BodyMode.ToString(),
+                    DisplayText = item.DisplayText,
                     ExpanderTitle = vm.ExpanderTitle,
                     StatusText = vm.Status.ToString(),
                     StepId = item.Id,

@@ -33,7 +33,7 @@ Settings are available in the Visual Studio **Tools → Options → VsAgentic** 
 - **Claude CLI Path** — path to the `claude` executable (defaults to `claude` on PATH)
 - **CLI Permission Mode** — the permission mode a new chat starts in. The dropdown under the chat input changes it for one chat. See [Permissions](#-permissions)
 - **Model** / **Reasoning effort** — remembered from the model button under the chat input
-- **Show thinking summaries** — show a **Thinking** step with a short summary of what Claude thought before it answered (on by default)
+- **Show thinking summaries** — show a **Thinking** step with a short summary of what Claude thought before it answered, and the progress updates Claude writes while it works (on by default)
 - **Use my user MCP servers** — also load the MCP servers you added with `claude mcp add --scope user`. Servers from a repository's `.mcp.json` are never loaded, so opening a repository never starts a server it defines. Servers that do not connect are listed in the chat
 - **Use Chrome browser** — let Claude open pages, click and fill in forms in your own Chrome, signed in as you, through the Claude in Chrome extension (off by default). The extension must be installed and signed in to the same Claude account as Claude Code, and Chrome must be running
 - **Background command limit** — most time Claude may give a shell command before the CLI stops it. The CLI allows 2 hours (`CliDefault`, the default); the other values raise this through `BASH_MAX_TIMEOUT_MS` for a background command (dev server, watcher) and for a foreground command alike
@@ -61,6 +61,7 @@ Settings are available in the Visual Studio **Tools → Options → VsAgentic** 
 Claude Code comes with a full suite of agentic tools — file search, code search, file reading/editing, bash commands, web fetching, and sub-agent delegation. The CLI manages all tools natively; VsAgentic displays tool steps inline so you can follow every action.
 
 - A subagent's steps appear under its **Agent** step. The step's header shows the agent type and model, a short summary of what the subagent is doing while it runs, and at the end the tokens and time it took
+- A shell command takes one line that says what it does. Click it to see the command
 - Edit and Write steps have a **Diff** button that opens the change in the Visual Studio diff viewer
 - When a turn ends, a folded card under the answer lists the files the turn changed, with the lines added and removed. Click it to open the list; each file has a **Diff** button
 - A running step can be moved to the background with **Run in background**. A strip under the chat lists running background tasks, and each one has a button that stops it. A finished background command has an **Open output** link
@@ -121,6 +122,7 @@ Responses are rendered with full Markdown support — syntax-highlighted code bl
 - **Ask a side question** with `/btw` or **Ctrl+Shift+Enter**. Claude answers in a separate panel without stopping its work, and the question does not join the conversation
 - **Commands and skills.** Type `/` for a menu of the commands and skills Claude Code reports, including your own and those from plugins. The list fills after Claude's first answer
 - **Thinking summaries.** A **Thinking** step shows a short summary of what Claude thought before it answered
+- **Remarks and progress updates.** What Claude tells you while it works, on what it found and what it does next, stands in the chat between the folded steps, with a bullet in the accent color. The answer's bullet is grey. A subagent's remarks stay under its **Agent** step. The longer notes need a recent Claude Code; an older one leaves them in the **Thinking** step
 - **Plan card.** In plan mode, Claude's plan appears as a card: **Yes, accept edits**, **Yes, ask before edits**, or **Keep planning** with your feedback
 - **Questions.** Claude's questions appear as a card that you can answer with the mouse or the keyboard (**Alt+1…9** picks an option, **Ctrl+Enter** submits)
 - **Pinned question.** When a turn ends with a question, it stays pinned above the message box until you reply, also while background tasks finish. **Show in chat** scrolls to it. When Claude offers answers, pick one or type your own and click **Send**

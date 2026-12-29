@@ -5,7 +5,9 @@ namespace VsAgentic.UI.ViewModels;
 
 // Notice: a one-line event from the extension rather than the model, e.g.
 // "a background command failed". Shown in the open, never folded with steps.
-public enum ChatItemType { User, Assistant, ToolStep, Thinking, Notice }
+// Update: a note Claude writes for the user while it works (ProgressUpdateStep).
+// Shown in the open as well, except a subagent's.
+public enum ChatItemType { User, Assistant, ToolStep, Thinking, Notice, Update }
 
 public partial class ChatItemViewModel : ObservableObject
 {

@@ -51,7 +51,8 @@ public class PersistedMessage
     /// <summary>
     /// On the same two, for a command Claude gave no description: what the
     /// chat shows in place of <see cref="Content"/>, which quotes the whole
-    /// command. Null for every other message, and then left out of the JSON.
+    /// command. On a shell command's step, what Claude said the command does.
+    /// Null for every other message, and then left out of the JSON.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DisplayText { get; set; }

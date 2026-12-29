@@ -25,6 +25,13 @@ public record OutputItem
     public string? Delta { get; set; }
 
     /// <summary>
+    /// For a shell command: what it does, in the words Claude gave with the
+    /// call. Shown in place of the command, which is the <see cref="Body"/>.
+    /// Null when Claude gave none, and for every other step.
+    /// </summary>
+    public string? DisplayText { get; init; }
+
+    /// <summary>
     /// The id of the Agent step this step ran under, when a subagent produced
     /// it. Null for steps of the main conversation. Subagents can start
     /// subagents of their own, so the parent may itself have a parent.
@@ -48,6 +55,16 @@ public static class SessionLineSteps
 
     public static bool Contains(string? toolName) =>
         toolName is Retry or Compact or CliMessage or Hook;
+}
+
+/// <summary>
+/// The step for a progress update: a short note Claude writes for the user
+/// before a tool call, on what it found and what it does next. Its text comes
+/// in one <see cref="OutputItem.Delta"/>, and the step completes at once.
+/// </summary>
+public static class ProgressUpdateStep
+{
+    public const string ToolName = "ProgressUpdate";
 }
 
 public interface IOutputListener

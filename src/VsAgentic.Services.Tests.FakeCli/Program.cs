@@ -9,7 +9,9 @@ namespace VsAgentic.Services.Tests.FakeCli;
 /// Plays the claude CLI for the tests that need a process to start and stop.
 /// It speaks as much of stream-json as they use, and a message says what it
 /// does: "start-task" starts a background command, "end-task" ends it, "crash"
-/// exits in the middle of the turn. Like the CLI it exits when its input ends.
+/// exits in the middle of the turn, "narrate" thinks and writes a progress
+/// update before a tool call, and "narrate-unmarked" does so as a CLI that does
+/// not mark the update. Like the CLI it exits when its input ends.
 /// </summary>
 internal static class Program
 {
@@ -45,6 +47,19 @@ internal static class Program
                 Send($$$"""{"type":"system","subtype":"task_notification","task_id":"task-{{{Id}}}","tool_use_id":"step-{{{Id}}}","status":"completed","summary":"Background command \"{{{Command}}}\" completed (exit code 0)"}""");
                 Result();
             }
+            else if (line.Contains("narrate"))
+            {
+                Init();
+                var mark = line.Contains("narrate-unmarked") ? "" : ""","narration_block_indexes":[0]""";
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"thinking","thinking":"Reasoning.\n\n","signature":"s"}]}}""");
+                Send($$$"""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"thinking","thinking":"Found it.\n\n","signature":"s"}]}{{{mark}}} }""");
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}""");
+                Send("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}""");
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls -la","description":"List the files"}}]}}""");
+                Send("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"x"}]}}""");
+                Send("""{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Done."}]}}""");
+                Result();
+            }
             else if (line.Contains("crash"))
             {
                 return 3;
@@ -53,7 +68,10 @@ internal static class Program
         return 0;
     }
 
-    private static void Init() => Send("""{"type":"system","subtype":"init","session_id":"s1","tools":[],"mcp_servers":[]}""");
+    // Lists VsAgentic's own server. Without it the chat reports, a moment later
+    // and among the steps of whatever turn runs, that its tools are missing.
+    private static void Init() =>
+        Send("""{"type":"system","subtype":"init","session_id":"s1","tools":[],"mcp_servers":[{"name":"vsagentic","status":"connected"}]}""");
 
     private static void Result() => Send("""{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s1"}""");
 

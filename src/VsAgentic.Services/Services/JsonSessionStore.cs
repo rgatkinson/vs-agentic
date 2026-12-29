@@ -305,7 +305,7 @@ public class JsonSessionStore : ISessionStore
     private const int HitContextBefore = 30;
     private const int HitContextAfter = 80;
 
-    private static readonly string[] SearchedItemTypes = { "User", "Assistant" };
+    private static readonly string[] SearchedItemTypes = { "User", "Assistant", "Update" };
 
     /// <summary>
     /// The searchable text of each messages.json, keyed by path and tagged with

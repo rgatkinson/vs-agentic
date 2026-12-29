@@ -53,7 +53,8 @@ public class VsAgenticOptions
     /// Ask the API for a summary of Claude's thinking, passed as
     /// <c>--thinking-display summarized</c>, or <c>omitted</c> when off. Without
     /// the flag a stream-json session sets nothing and the API default applies,
-    /// which leaves the thinking blocks empty. The user's own
+    /// which leaves the thinking blocks empty. Claude's progress updates come
+    /// as thinking blocks too, so they go with the summaries. The user's own
     /// <c>showThinkingSummaries</c> setting does not apply in <c>-p</c>.
     /// </summary>
     public bool ShowThinkingSummaries { get; set; } = true;

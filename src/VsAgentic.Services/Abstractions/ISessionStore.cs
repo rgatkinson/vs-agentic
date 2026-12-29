@@ -47,8 +47,8 @@ public interface ISessionStore
     Task SetStepFileChangeAsync(string folderPath, int sessionId, string stepId, FileChange change);
 
     /// <summary>
-    /// Finds the sessions whose prompts or replies contain <paramref name="query"/>,
-    /// ignoring case. Returns at most one hit per session: the first occurrence.
+    /// Finds the sessions whose prompts, replies or progress updates contain
+    /// <paramref name="query"/>, ignoring case. Returns at most one hit per session: the first occurrence.
     /// Tool steps and thinking are not searched.
     /// </summary>
     Task<IReadOnlyList<SessionSearchHit>> SearchMessagesAsync(

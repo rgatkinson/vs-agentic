@@ -2937,7 +2937,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             AccountUsage(subMsg, subagentCall: CliProcessInfo.ReadString(evt, "parent_tool_use_id"));
             NoteSubagentModel(subagent, subMsg);
             if (subMsg.TryGetProperty("content", out var subContent) && subContent.ValueKind == JsonValueKind.Array)
-                await HandleContentBlocksAsync(subagent, subContent).ConfigureAwait(false);
+                await HandleContentBlocksAsync(subagent, evt, subContent).ConfigureAwait(false);
             return;
         }
 
@@ -2991,16 +2991,22 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         if (!msg.TryGetProperty("content", out var contentArr)) return;
         if (contentArr.ValueKind != JsonValueKind.Array) return;
 
-        await HandleContentBlocksAsync(turn, contentArr).ConfigureAwait(false);
+        await HandleContentBlocksAsync(turn, evt, contentArr).ConfigureAwait(false);
     }
 
-    private async Task HandleContentBlocksAsync(StepStream stream, JsonElement contentArr)
+    private async Task HandleContentBlocksAsync(StepStream stream, JsonElement evt, JsonElement contentArr)
     {
+        var blockIndex = -1;
         foreach (var block in contentArr.EnumerateArray())
         {
+            blockIndex++;
             if (!block.TryGetProperty("type", out var bt)) continue;
             switch (bt.GetString())
             {
+                case "thinking" when IsProgressUpdate(evt, blockIndex):
+                    HandleProgressUpdateBlock(stream, block);
+                    break;
+
                 case "thinking":
                     HandleThinkingBlock(stream, block);
                     break;
@@ -3110,6 +3116,53 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         _outputListener.OnStepUpdated(turn.ThinkingItem);
     }
 
+    /// <summary>
+    /// Whether a thinking block is a progress update: a note Claude wrote for
+    /// the user before a tool call, not reasoning. The API sends both as
+    /// thinking blocks. The CLI tells them apart on the event around the
+    /// message, by the update's index in the content of that event (measured
+    /// on CLI 2.1.358). The field is not documented; without it the block
+    /// counts as thinking.
+    /// </summary>
+    internal static bool IsProgressUpdate(JsonElement evt, int blockIndex)
+    {
+        if (!evt.TryGetProperty("narration_block_indexes", out var indexes) || indexes.ValueKind != JsonValueKind.Array)
+            return false;
+
+        foreach (var index in indexes.EnumerateArray())
+        {
+            if (index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var value) && value == blockIndex)
+                return true;
+        }
+        return false;
+    }
+
+    private void HandleProgressUpdateBlock(StepStream turn, JsonElement block)
+    {
+        FinalizeThinkingItem(turn);
+        FinalizeResponseItem(turn);
+        FinalizeToolItem(turn);
+
+        var text = (CliProcessInfo.ReadString(block, "thinking") ?? "").Trim();
+        if (text.Length == 0) return;
+
+        // The block arrives whole, so the step opens and completes here.
+        var item = new OutputItem
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            ToolName = ProgressUpdateStep.ToolName,
+            Title = "Progress update",
+            Status = OutputItemStatus.Pending,
+            ParentId = turn.ParentId
+        };
+        _outputListener.OnStepStarted(item);
+        item.Delta = text;
+        _outputListener.OnStepUpdated(item);
+        item.Status = OutputItemStatus.Success;
+        item.Delta = null;
+        _outputListener.OnStepCompleted(item);
+    }
+
     private void HandleTextBlock(StepStream turn, JsonElement block)
     {
         FinalizeThinkingItem(turn);
@@ -3187,6 +3240,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             ? ideTool.Title
             : toolName == PlanToolName ? "Waiting for plan approval" : $"Using {toolName}";
         string? toolBody = null;
+        string? displayText = null;
         SubagentLabel? agentLabel = null;
         if (block.TryGetProperty("input", out var input))
         {
@@ -3199,6 +3253,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                 toolTitle = agentLabel.ToString();
             }
             toolBody = FormatToolInput(toolName, input);
+            if (CliProcessInfo.ReadString(input, "command") is not null
+                && CliProcessInfo.ReadString(input, "description") is { } description
+                && !string.IsNullOrWhiteSpace(description))
+                displayText = description.Trim();
         }
 
         var item = new OutputItem
@@ -3208,6 +3266,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             Title = toolTitle,
             Status = OutputItemStatus.Pending,
             Body = toolBody,
+            DisplayText = displayText,
             ParentId = turn.ParentId
         };
         _outputListener.OnStepStarted(item);

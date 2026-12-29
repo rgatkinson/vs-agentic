@@ -96,7 +96,7 @@ public class VsAgenticOptionsPage : DialogPage
 
     [Category("Claude CLI")]
     [DisplayName("Show thinking summaries")]
-    [Description("True (default): the chat shows a Thinking step with a short summary of what Claude thought before it answered. Anthropic writes the summary; it is not the full thinking. False: the step does not appear. Claude thinks the same either way, and the setting does not change what you pay. The showThinkingSummaries setting in your Claude Code settings applies only in a terminal, not here. Applies to sessions started after the change.")]
+    [Description("True (default): the chat shows a Thinking step with a short summary of what Claude thought before it answered. Anthropic writes the summary; it is not the full thinking. The short progress updates Claude writes between tool calls appear in the chat too. False: neither appears. Claude thinks the same either way, and the setting does not change what you pay. The showThinkingSummaries setting in your Claude Code settings applies only in a terminal, not here. Applies to sessions started after the change.")]
     [DefaultValue(true)]
     public bool ShowThinkingSummaries { get; set; } = true;
 

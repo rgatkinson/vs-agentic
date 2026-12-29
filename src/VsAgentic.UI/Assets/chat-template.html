@@ -423,6 +423,10 @@ body::after {
     margin-top: 2px;
     flex-shrink: 0;
 }
+/* What Claude says on the way to its answer, a progress update or a remark, reads
+   like the answer; the bullet's color tells them apart. */
+.msg-update .msg-assistant-bullet,
+.msg-remark .msg-assistant-bullet { color: var(--accent); }
 
 .msg-toolstep {
     padding: 8px;
@@ -435,6 +439,38 @@ body::after {
 }
 .toolstep-status { font-size: 10px; }
 .toolstep-name { color: var(--text-muted); }
+
+/* A shell command: one line that says what it does. The command itself opens
+   below it on a click, wrapped, and scrolls when it is long. */
+.msg-command { padding: 1px 8px; }
+.msg-command > .toolstep-header { cursor: pointer; user-select: none; }
+.command-arrow {
+    font-size: 8px;
+    transition: transform 0.15s;
+    display: inline-block;
+    color: var(--text-muted);
+}
+.msg-command.open .command-arrow { transform: rotate(90deg); }
+.command-summary {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+}
+.msg-command:not(.open) > .toolstep-body { display: none; }
+.msg-command > .toolstep-body { margin: 2px 0 4px 18px; }
+.msg-command > .toolstep-body pre {
+    margin: 0;
+    padding: 4px 36px 4px 8px;
+    max-height: 300px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.msg-command > .toolstep-body pre code { font-size: 11px; white-space: inherit; }
+.msg-command > .msg-copy-btn { top: 0; width: 20px; height: 20px; }
 
 /* Mark on a step whose work runs on in the background (run_in_background).
    The step itself completes at once; this follows the work it started. */
@@ -1480,16 +1516,16 @@ function createScrollButton() {
 }
 
 // --- Activity group ---
-// Everything a turn does on its way to an answer — tool steps, thinking, and
-// the running commentary between them — is folded into a single row, so what
-// is left standing in the transcript is the prompt and the reply to it. Only
-// the user's next prompt closes the row, which is what keeps it to one per
-// turn.
+// What a turn does on its way to an answer — tool steps and thinking — is
+// folded into rows, so what is left standing in the transcript is what is for
+// the user to read: the prompt, the reply, and what comes up in between. That
+// is Claude's remarks and progress updates, a plan, a session line. Each closes
+// the row and stands below it, and the steps after it open a new one. Without
+// them a turn has one row, which the user's next prompt closes.
 //
-// The reply itself has to stream where it can be seen, and there is no way to
-// know that a block of text is the reply until the turn ends without anything
-// following it. So text is left out in the open as it arrives and pulled into
-// the row only once a further step proves it was commentary after all.
+// There is no way to know that a block of text is the reply until the turn ends
+// without anything following it. A further step proves it was a remark: it
+// stays where it is, marked as one (settlePendingText).
 
 var _activityGroup = null;
 var _pendingText = null;
@@ -1564,6 +1600,44 @@ function ideToolTitle(data) {
     return data.Title;
 }
 
+// A shell command's step takes one line: what Claude said the command does, or
+// the command's first line when it said nothing, as in sessions saved before
+// that was kept. The command is a click away; one that needs approval is shown
+// in full on the banner that asks.
+var COMMAND_TOOLS = ['Bash', 'PowerShell', 'Monitor'];
+
+function isCommandStep(type, data) {
+    return type === 'ToolStep' && COMMAND_TOOLS.indexOf(data.ToolName) >= 0;
+}
+
+function commandSummary(data) {
+    if (data.DisplayText) return data.DisplayText;
+    // The body is the command in a code fence.
+    var lines = (data.Body || '').split('\n');
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (line && line.indexOf('```') !== 0) return line;
+    }
+    return '';
+}
+
+function makeCommandLine(div, header, data) {
+    div.classList.add('msg-command');
+    var arrow = document.createElement('span');
+    arrow.className = 'command-arrow';
+    arrow.textContent = '▶';
+    header.insertBefore(arrow, header.firstChild);
+    var summary = document.createElement('span');
+    summary.className = 'command-summary';
+    summary.textContent = commandSummary(data);
+    summary.title = summary.textContent;
+    header.appendChild(summary);
+    header.title = 'Show the command';
+    header.addEventListener('click', function() {
+        header.title = div.classList.toggle('open') ? 'Hide the command' : 'Show the command';
+    });
+}
+
 function setActivityLabel(group, text) {
     var label = group.querySelector('.activity-label');
     if (label) label.textContent = text || '';
@@ -1602,11 +1676,9 @@ function activityDetailFrom(body) {
     return '';
 }
 
-// `before` is the message the row has to open above: a group born of text that
-// is only now shown to have been commentary belongs where that text was, not
-// at the end of the chat. `host` is where a row without `before` goes; the
-// chat, unless it is a subagent's row inside its Agent step.
-function createActivityGroup(before, host) {
+// `host` is where the row goes; the chat, unless it is a subagent's row inside
+// its Agent step.
+function createActivityGroup(host) {
     var group = document.createElement('div');
     group.className = 'activity running';
     group._tools = [];
@@ -1656,19 +1728,17 @@ function createActivityGroup(before, host) {
 
     group.appendChild(header);
     group.appendChild(items);
-    if (before) before.parentNode.insertBefore(group, before);
-    else (host || outputHost()).appendChild(group);
+    (host || outputHost()).appendChild(group);
     return group;
 }
 
-// Text the turn has moved on from. Called before anything else is added, so
-// the row it goes into is always the one it chronologically belongs to.
-function absorbPendingText() {
+// Text the turn has moved on from: a remark, not the reply. Called before the
+// step that follows it is added, so that step opens a row below the remark and
+// not in the row above it.
+function settlePendingText() {
     if (!_pendingText) return;
-    var text = _pendingText;
-    _pendingText = null;
-    if (!_activityGroup) _activityGroup = createActivityGroup(text);
-    _activityGroup.querySelector('.activity-items').appendChild(text);
+    _pendingText.classList.add('msg-remark');
+    closeActivityGroup();
 }
 
 function addToActivityGroup(div, type, data, group) {
@@ -1700,7 +1770,7 @@ function addToActivityGroup(div, type, data, group) {
         setActivityDetail(group, '');
     } else {
         setActivityLabel(group, data.Title || ('Using ' + tool));
-        setActivityDetail(group, activityDetailFrom(data.Body));
+        setActivityDetail(group, isCommandStep(type, data) ? commandSummary(data) : activityDetailFrom(data.Body));
     }
 }
 
@@ -1727,15 +1797,16 @@ function addSubagentStep(div, type, data) {
 
     var group = agent._subagentGroup;
     if (!group) {
-        group = createActivityGroup(null, agent);
+        group = createActivityGroup(agent);
         group.classList.add('subagent');
         group._subagent = true;
         agent._subagentGroup = group;
     }
 
-    if (type === 'Assistant') {
-        // The subagent's report. Not a step, so it neither counts nor names
-        // the row, but it is part of what the subagent did.
+    if (type === 'Assistant' || type === 'Update') {
+        // The subagent's report, or a progress update on the way to it. Not a
+        // step, so it neither counts nor names the row, but it is part of what
+        // the subagent did.
         group.querySelector('.activity-items').appendChild(div);
     } else {
         addToActivityGroup(div, type, data, group);
@@ -1800,8 +1871,8 @@ function refreshSubagentGroup(group) {
 }
 
 function closeActivityGroup() {
-    // Whatever text is standing outside at this point is the reply the turn
-    // ended on, and stays where the user can read it.
+    // Nothing that comes after this makes a remark of the text standing now.
+    // Unless it was just settled as one, it is the reply the turn ended on.
     _pendingText = null;
     if (!_activityGroup) return;
     var group = _activityGroup;
@@ -2042,8 +2113,9 @@ function addMessage(id, type, dataJson) {
         div.appendChild(content);
         if (data.Actions) fillNoticeActions(div, id, data.Actions);
     }
-    else if (type === 'Assistant') {
+    else if (type === 'Assistant' || type === 'Update') {
         div.classList.add('msg-assistant');
+        if (type === 'Update') div.classList.add('msg-update');
         var inner = document.createElement('div');
         inner.className = 'msg-assistant-inner';
         var bullet = document.createElement('span');
@@ -2128,6 +2200,7 @@ function addMessage(id, type, dataJson) {
         header.appendChild(statusSpan);
         header.appendChild(nameSpan);
         div.appendChild(header);
+        if (isCommandStep(type, data)) makeCommandLine(div, header, data);
         if (data.HasFileChange) addDiffButton(header, id, data.FileChangeSummary);
 
         // Streaming expander
@@ -2257,6 +2330,9 @@ function addMessage(id, type, dataJson) {
 
     placeMessage(div, type, data);
     adoptOrphanSteps(id);
+    // The body otherwise comes when the step completes. A command that runs can
+    // be opened too, and a long one is when the user wants to.
+    if (data.Status === 'Pending' && data.Body && isCommandStep(type, data)) setBody(id, data.Body, 'Markdown');
 }
 
 function placeMessage(div, type, data) {
@@ -2309,6 +2385,13 @@ function placeMessage(div, type, data) {
         closeActivityGroup();
         outputHost().appendChild(div);
         maybeScrollToBottom();
+    } else if (type === 'Update') {
+        // Claude's note to the user on where the work stands, so it is not
+        // folded away. A tool call follows it, so text before it was a remark.
+        settlePendingText();
+        closeActivityGroup();
+        outputHost().appendChild(div);
+        maybeScrollToBottom();
     } else if (isTurnFailure(type, data)) {
         // Left standing, and the text before it left alone: when a turn ends in
         // an error, that text is usually as far as the answer got, and folding
@@ -2316,16 +2399,16 @@ function placeMessage(div, type, data) {
         outputHost().appendChild(div);
         maybeScrollToBottom();
     } else if (isActivityType(type)) {
-        absorbPendingText();
+        settlePendingText();
         addToActivityGroup(div, type, data);
         maybeScrollToBottom();
     } else {
-        // No absorbing here. Text is only commentary once a step follows it,
+        // No settling here. Text is only a remark once a step follows it,
         // and nothing that reaches this branch is a step. The service does not
         // send two assistant items in a row, so in practice this is the
         // "Processing stopped." or "Error:" message the view model adds when a
-        // turn is cancelled or throws — and the reply it interrupts has to stay
-        // where it can be read.
+        // turn is cancelled or throws — and the reply it interrupts is still
+        // the reply.
         outputHost().appendChild(div);
         _pendingText = div;
         maybeScrollToBottom();
@@ -2347,7 +2430,7 @@ function updateContent(id, contentMarkdown) {
         if (!el) return;
         var type = el.dataset.type;
 
-        if (type === 'User' || type === 'Assistant') {
+        if (type === 'User' || type === 'Assistant' || type === 'Update') {
             var mc = el.querySelector('.msg-content');
             if (mc) {
                 mc.innerHTML = type === 'User' ? renderUserMd(contentMarkdown) : renderMd(contentMarkdown);
@@ -2767,6 +2850,12 @@ function setBody(id, bodyContent, bodyMode) {
     addBlockCopyButtons(body);
     body.style.display = '';
 
+    // A command opens in full on its own click, so it has no cap.
+    if (el.classList.contains('msg-command')) {
+        maybeScrollToBottom();
+        return;
+    }
+
     // Apply cap and show-more link
     body.classList.add('capped');
     if (body.offsetParent === null) {
@@ -2989,7 +3078,7 @@ var _findCanPaint = !!(window.CSS && CSS.highlights && window.Highlight);
 
 // Text that belongs to the page's own controls, not to the conversation.
 var FIND_SKIP = '.msg-label, .msg-status, .msg-copy-btn, .code-copy-btn, .quote-copy-btn, ' +
-    '.show-more-link, .activity-arrow, .toolstep-expander-arrow, .thinking-arrow';
+    '.show-more-link, .activity-arrow, .toolstep-expander-arrow, .thinking-arrow, .command-arrow';
 
 var ICON_ARROW_UP = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="13.5" x2="8" y2="3.5"/><polyline points="3.5 7.5 8 3 12.5 7.5"/></svg>';
 var ICON_CLOSE = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>';
@@ -3208,6 +3297,10 @@ function revealMatch(range) {
     if (thinking && !thinking.classList.contains('visible')) {
         thinking.previousElementSibling.click();
     }
+    var command = el.closest('.msg-command > .toolstep-body');
+    if (command && !command.parentNode.classList.contains('open')) {
+        command.parentNode.querySelector('.toolstep-header').click();
+    }
     var live = el.closest('.toolstep-expander-content');
     if (live && !live.classList.contains('visible')) {
         live.previousElementSibling.click();
@@ -3282,7 +3375,7 @@ var ICON_CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" st
 
 function getMessageText(msgEl) {
     var type = msgEl.dataset.type;
-    if (type === 'User' || type === 'Assistant') {
+    if (type === 'User' || type === 'Assistant' || type === 'Update') {
         var mc = msgEl.querySelector('.msg-content');
         return mc ? markdownSourceOf(mc) : '';
     } else if (type === 'ToolStep') {
