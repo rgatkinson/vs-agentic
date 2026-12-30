@@ -10,12 +10,17 @@ namespace VsAgentic.Services.Tests.FakeCli;
 /// It speaks as much of stream-json as they use, and a message says what it
 /// does: "start-task" starts a background command, "end-task" ends it, "crash"
 /// exits in the middle of the turn, "narrate" thinks and writes a progress
-/// update before a tool call, and "narrate-unmarked" does so as a CLI that does
-/// not mark the update. Like the CLI it exits when its input ends.
+/// update before a tool call, "narrate-unmarked" does so as a CLI that does
+/// not mark the update, "ask-user" asks two questions between two texts,
+/// "push" asks for permission, "push-and-check" does with another call beside
+/// it, "delegate-push" has a subagent ask, and "make-plan" puts a plan forward.
+/// Like the CLI it exits when its input ends.
 /// </summary>
 internal static class Program
 {
     private const string Command = "npm run dev";
+
+    private const string Questions = """[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"r"},{"label":"Green","description":"g"}]},{"question":"Which fruits?","header":"Fruits","multiSelect":true,"options":[{"label":"Apple","description":"a"},{"label":"Pear","description":"p"},{"label":"Plum","description":"l"}]}]""";
 
     // Every process has ids of its own, as with the CLI.
     private static readonly string Id = Process.GetCurrentProcess().Id.ToString();
@@ -29,6 +34,25 @@ internal static class Program
             {
                 var requestId = Regex.Match(line, "\"request_id\"\\s*:\\s*\"([^\"]*)\"").Groups[1].Value;
                 Send($$$"""{"type":"control_response","response":{"subtype":"success","request_id":"{{{requestId}}}","response":{} } }""");
+                continue;
+            }
+
+            if (line.Contains("\"control_response\""))
+            {
+                // The answer to a request, whose id here names the call. The
+                // CLI runs an allowed call with the input it is given back and
+                // reports that; of a declined one it reports the message, word
+                // for word.
+                var call = Regex.Match(line, "\"request_id\"\\s*:\\s*\"about-([^\"]*)\"").Groups[1].Value;
+                var input = Regex.Match(line, "\"updatedInput\"\\s*:\\s*(.*)\\}\\}\\}$");
+                var message = Regex.Match(line, "\"message\"\\s*:\\s*(\"(?:[^\"\\\\]|\\\\.)*\")").Groups[1].Value;
+                Send(input.Success
+                    ? $$$"""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"{{{call}}}","content":"The user answered."}]},"parent_tool_use_id":null,"tool_use_result":{{{input.Groups[1].Value}}} }"""
+                    : $$$"""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"{{{call}}}","content":{{{message}}},"is_error":true}]},"parent_tool_use_id":{{{(call == "sub-push-1" ? "\"agent-1\"" : "null")}}} }""");
+                if (call == "sub-push-1")
+                    Send("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"agent-1","content":"Not pushed."}]},"parent_tool_use_id":null}""");
+                Send("""{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Noted."}]}}""");
+                Result();
                 continue;
             }
 
@@ -59,6 +83,39 @@ internal static class Program
                 Send("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"x"}]}}""");
                 Send("""{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Done."}]}}""");
                 Result();
+            }
+            else if (line.Contains("ask-user"))
+            {
+                Init();
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Two questions:"}]}}""");
+                Send($$$"""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":{{{Questions}}} } }]}}""");
+                Send($$$"""{"type":"control_request","request_id":"about-ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":{{{Questions}}} },"tool_use_id":"ask-1","requires_user_interaction":true}}""");
+            }
+            else if (line.Contains("delegate-push"))
+            {
+                Init();
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"agent-1","name":"Agent","input":{"description":"Push the branch","prompt":"Push it."}}]}}""");
+                Send("""{"type":"assistant","message":{"id":"s1","role":"assistant","content":[{"type":"tool_use","id":"sub-push-1","name":"Bash","input":{"command":"git push origin main"}}]},"parent_tool_use_id":"agent-1"}""");
+                Send("""{"type":"control_request","request_id":"about-sub-push-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push origin main"},"tool_use_id":"sub-push-1"}}""");
+            }
+            else if (line.Contains("push"))
+            {
+                Init();
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Pushing."}]}}""");
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"push-1","name":"Bash","input":{"command":"git push origin main","description":"Push the branch"}}]}}""");
+                if (line.Contains("push-and-check"))
+                {
+                    Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"check-1","name":"Bash","input":{"command":"git status"}}]}}""");
+                    Send("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"check-1","content":"clean"}]}}""");
+                }
+                Send("""{"type":"control_request","request_id":"about-push-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push origin main","description":"Push the branch"},"tool_use_id":"push-1"}}""");
+            }
+            else if (line.Contains("make-plan"))
+            {
+                Init();
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Here is my plan."}]}}""");
+                Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"plan-1","name":"ExitPlanMode","input":{"plan":"1. Do it"}}]}}""");
+                Send("""{"type":"control_request","request_id":"about-plan-1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"1. Do it"},"tool_use_id":"plan-1"}}""");
             }
             else if (line.Contains("crash"))
             {

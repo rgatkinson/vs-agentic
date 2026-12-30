@@ -3146,14 +3146,22 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         var text = (CliProcessInfo.ReadString(block, "thinking") ?? "").Trim();
         if (text.Length == 0) return;
 
-        // The block arrives whole, so the step opens and completes here.
+        AddTextStep(turn, ProgressUpdateStep.ToolName, "Progress update", text);
+    }
+
+    /// <summary>
+    /// Adds a step for a text that arrives whole, so the step opens and
+    /// completes here.
+    /// </summary>
+    private void AddTextStep(StepStream stream, string toolName, string title, string text)
+    {
         var item = new OutputItem
         {
             Id = Guid.NewGuid().ToString("N"),
-            ToolName = ProgressUpdateStep.ToolName,
-            Title = "Progress update",
+            ToolName = toolName,
+            Title = title,
             Status = OutputItemStatus.Pending,
-            ParentId = turn.ParentId
+            ParentId = stream.ParentId
         };
         _outputListener.OnStepStarted(item);
         item.Delta = text;
@@ -3221,19 +3229,22 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         var toolName = block.TryGetProperty("name", out var np) ? np.GetString() ?? "tool" : "tool";
         var toolId = block.TryGetProperty("id", out var ip) ? ip.GetString() ?? "" : "";
 
+        // For a call without a step of its own as well: the text before it is
+        // complete, and left open it would take in the reply that follows.
+        FinalizeThinkingItem(turn);
+        FinalizeResponseItem(turn);
+        FinalizeToolItem(turn);
+
         // AskUserQuestion is gathered up-front via the permission request (the
-        // host returns answers in updatedInput). Both the tool_use and the
-        // CLI-emitted tool_result are noise in the UI step list — skip them.
+        // host returns answers in updatedInput). The tool_use is noise in the
+        // UI step list — skip it. Of the CLI-emitted tool_result the chat shows
+        // only what the user answered; see ShowQuestionAnswer.
         if (toolName == "AskUserQuestion")
         {
             _logger.LogInformation("[ClaudeCli] AskUserQuestion tool_use received (id={Id}); answers were injected via permission updatedInput", toolId);
             turn.SuppressedToolUseIds.Add(toolId);
             return Task.CompletedTask;
         }
-
-        FinalizeThinkingItem(turn);
-        FinalizeResponseItem(turn);
-        FinalizeToolItem(turn);
 
         // A plan waits for the user, not for a tool; the bar under the chat says so.
         var toolTitle = IdeContext?.Find(toolName) is { } ideTool && toolName.StartsWith(IdeContextRegistry.McpToolPrefix, StringComparison.Ordinal)
@@ -3245,6 +3256,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         if (block.TryGetProperty("input", out var input))
         {
             _taskReader.NoteToolInput(input);
+            turn.CallDescriptions[toolId] = QuestionAnswer.DescribeCall(toolName, input, bySubagent: turn.ParentId is not null);
             if (toolName == "Agent" && input.TryGetProperty("description", out var descProp))
                 toolTitle = descProp.GetString() ?? toolTitle;
             if (toolName == "Agent")
@@ -3327,6 +3339,41 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     }
 
     /// <summary>
+    /// Shows what the user answered if <paramref name="block"/> is the result
+    /// of an AskUserQuestion call. Read from the result, not from our card: a
+    /// question can also be answered in the Claude app, and the CLI then takes
+    /// our card back.
+    /// </summary>
+    private bool ShowQuestionAnswer(StepStream stream, JsonElement block, JsonElement? toolUseResult)
+    {
+        var toolUseId = block.TryGetProperty("tool_use_id", out var tp) ? tp.GetString() : null;
+        if (toolUseId is null || !stream.SuppressedToolUseIds.Remove(toolUseId)) return false;
+
+        if (toolUseResult is { } result && QuestionAnswer.ToMarkdown(result) is { } text)
+            AddTextStep(stream, QuestionAnswerStep.ToolName, "Answered", text);
+        return true;
+    }
+
+    /// <summary>
+    /// Shows the words the user declined a call with ("Other…" on the
+    /// permission prompt) if <paramref name="block"/> is the result of such a
+    /// call. Its step does not have to be open: a call beside it closes it
+    /// while the prompt waits.
+    /// </summary>
+    private void ShowWordsOfDecline(StepStream stream, JsonElement block)
+    {
+        if (CliProcessInfo.ReadString(block, "type") != "tool_result"
+            || !block.TryGetProperty("is_error", out var ep) || ep.ValueKind != JsonValueKind.True
+            || !block.TryGetProperty("content", out var content)
+            || PermissionAnswers.WordsIn(ExtractToolResultText(content)) is not { } words)
+            return;
+
+        var toolUseId = CliProcessInfo.ReadString(block, "tool_use_id") ?? "";
+        AddTextStep(stream, QuestionAnswerStep.ToolName, "Answered",
+            stream.CallDescriptions.TryGetValue(toolUseId, out var call) ? QuestionAnswer.ToMarkdown(call, words) : words);
+    }
+
+    /// <summary>
     /// Adds the model to the header of a subagent's step, from the first
     /// message that names one. The Agent call does not say which model runs:
     /// a custom agent sets its own, and the main conversation can pass one.
@@ -3401,10 +3448,11 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             if (!block.TryGetProperty("type", out var bt)) continue;
             if (bt.GetString() != "tool_result") continue;
             if (CloseAgentStep(turn, block, toolUseResult)) continue;
+            if (ShowQuestionAnswer(turn, block, toolUseResult)) continue;
 
             // Only the open step can be marked. A result for any other call
             // belongs to a step that is already closed, or to one the UI never
-            // showed, such as the suppressed AskUserQuestion.
+            // showed.
             var toolUseId = block.TryGetProperty("tool_use_id", out var tp) ? tp.GetString() : null;
             if (turn.ToolItem == null || toolUseId != turn.ToolItem.Id) continue;
 
@@ -3420,6 +3468,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                 CompleteToolItem(turn, !isError ? OutputItemStatus.Success
                     : PlanAnswers.IsKeepPlanning(text) ? OutputItemStatus.Error
                     : OutputItemStatus.Info);
+
+                // Without a quote: the plan stands right above, as a card.
+                if (isError && PlanAnswers.FeedbackIn(text) is { } feedback)
+                    AddTextStep(turn, QuestionAnswerStep.ToolName, "Answered", feedback);
             }
             else if (isError)
             {
@@ -3427,6 +3479,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                 CompleteToolItem(turn, OutputItemStatus.Error);
             }
         }
+
+        // Now that the steps are closed, so the words come after them.
+        foreach (var block in contentArr.EnumerateArray())
+            ShowWordsOfDecline(turn, block);
     }
 
     /// <summary>
@@ -3480,6 +3536,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         {
             if (!block.TryGetProperty("type", out var bt) || bt.GetString() != "tool_result") continue;
             if (CloseAgentStep(subagent, block, toolUseResult)) continue;
+            if (ShowQuestionAnswer(subagent, block, toolUseResult)) continue;
             var toolUseId = block.TryGetProperty("tool_use_id", out var tp) ? tp.GetString() : null;
             if (subagent.ToolItem == null || toolUseId != subagent.ToolItem.Id) continue;
 
@@ -3487,6 +3544,9 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
             if (isError) NoteNotRun(subagent.ToolItem, block);
             CompleteToolItem(subagent, isError ? OutputItemStatus.Error : OutputItemStatus.Success);
         }
+
+        foreach (var block in contentArr.EnumerateArray())
+            ShowWordsOfDecline(subagent, block);
     }
 
     /// <summary>
@@ -5282,9 +5342,14 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         public OutputItem? AgentStep;
         public SubagentLabel? AgentLabel;
 
-        // tool_use ids whose tool_result should be skipped (e.g. AskUserQuestion,
-        // which we hide from the UI step list).
+        // tool_use ids of AskUserQuestion calls, which we hide from the UI step
+        // list. Of their tool_result only the answers are shown.
         public HashSet<string> SuppressedToolUseIds { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+        // What Claude wanted with each call, by tool_use id: quoted above the
+        // words when the user declines one with words. The result names only
+        // the id, and by then the step may be closed.
+        public Dictionary<string, string> CallDescriptions { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     /// <summary>State for one in-flight turn.</summary>

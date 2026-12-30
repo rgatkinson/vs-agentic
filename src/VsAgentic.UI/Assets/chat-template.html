@@ -1519,9 +1519,10 @@ function createScrollButton() {
 // What a turn does on its way to an answer — tool steps and thinking — is
 // folded into rows, so what is left standing in the transcript is what is for
 // the user to read: the prompt, the reply, and what comes up in between. That
-// is Claude's remarks and progress updates, a plan, a session line. Each closes
-// the row and stands below it, and the steps after it open a new one. Without
-// them a turn has one row, which the user's next prompt closes.
+// is Claude's remarks and progress updates, a plan, what the user answered when
+// Claude asked, a session line. Each closes the row and stands below it, and the
+// steps after it open a new one. Without them a turn has one row, which the
+// user's next prompt closes.
 //
 // There is no way to know that a block of text is the reply until the turn ends
 // without anything following it. A further step proves it was a remark: it
@@ -1532,6 +1533,13 @@ var _pendingText = null;
 
 function isActivityType(type) {
     return type === 'ToolStep' || type === 'Thinking';
+}
+
+// What the user wrote: a prompt, or what they answered when Claude asked in the
+// middle of a turn (a question card, a permission prompt, a plan), with what was
+// asked quoted above it.
+function isFromUser(type) {
+    return type === 'User' || type === 'QuestionAnswer';
 }
 
 // A turn that could not run at all. The service reports these as steps of its
@@ -1803,10 +1811,10 @@ function addSubagentStep(div, type, data) {
         agent._subagentGroup = group;
     }
 
-    if (type === 'Assistant' || type === 'Update') {
-        // The subagent's report, or a progress update on the way to it. Not a
-        // step, so it neither counts nor names the row, but it is part of what
-        // the subagent did.
+    if (type === 'Assistant' || type === 'Update' || type === 'QuestionAnswer') {
+        // The subagent's report, or a progress update or an answered question
+        // on the way to it. Not a step, so it neither counts nor names the row,
+        // but it is part of what the subagent did.
         group.querySelector('.activity-items').appendChild(div);
     } else {
         addToActivityGroup(div, type, data, group);
@@ -2055,7 +2063,7 @@ function addMessage(id, type, dataJson) {
     // Read by a subagent's row to tell whether anything in it still runs.
     div.dataset.status = data.Status || 'Pending';
 
-    if (type === 'User') {
+    if (isFromUser(type)) {
         div.classList.add('msg-user');
         var label = document.createElement('div');
         label.className = 'msg-label';
@@ -2092,9 +2100,12 @@ function addMessage(id, type, dataJson) {
         addBlockCopyButtons(content);
         div.appendChild(content);
         // Capped before it is placed, so a long prompt never shows at full
-        // height first; measured once it is laid out.
-        content.classList.add('capped');
-        requestAnimationFrame(function() { applyPromptCap(content, data.Content || ''); });
+        // height first; measured once it is laid out. Not the answers to a card:
+        // below a long question, the cap would hide the answer.
+        if (type === 'User') {
+            content.classList.add('capped');
+            requestAnimationFrame(function() { applyPromptCap(content, data.Content || ''); });
+        }
     }
     else if (type === 'Assistant' && data.Label) {
         // Written by VsAgentic, not by Claude (the setup check): framed and
@@ -2392,6 +2403,16 @@ function placeMessage(div, type, data) {
         closeActivityGroup();
         outputHost().appendChild(div);
         maybeScrollToBottom();
+    } else if (type === 'QuestionAnswer') {
+        // In the middle of a turn, so it ends neither the turn nor the check it
+        // runs in. A tool call asked, so text before it was a remark. The user
+        // has just sent it: take them to it, as with a prompt.
+        settlePendingText();
+        closeActivityGroup();
+        outputHost().appendChild(div);
+        _userScrolledUp = false;
+        scrollToBottom();
+        updateScrollButton();
     } else if (isTurnFailure(type, data)) {
         // Left standing, and the text before it left alone: when a turn ends in
         // an error, that text is usually as far as the answer got, and folding
@@ -2430,10 +2451,10 @@ function updateContent(id, contentMarkdown) {
         if (!el) return;
         var type = el.dataset.type;
 
-        if (type === 'User' || type === 'Assistant' || type === 'Update') {
+        if (isFromUser(type) || type === 'Assistant' || type === 'Update') {
             var mc = el.querySelector('.msg-content');
             if (mc) {
-                mc.innerHTML = type === 'User' ? renderUserMd(contentMarkdown) : renderMd(contentMarkdown);
+                mc.innerHTML = isFromUser(type) ? renderUserMd(contentMarkdown) : renderMd(contentMarkdown);
                 keepMarkdownSource(mc, contentMarkdown);
                 linkifyFilePaths(mc);
                 addBlockCopyButtons(mc);
@@ -3375,7 +3396,7 @@ var ICON_CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" st
 
 function getMessageText(msgEl) {
     var type = msgEl.dataset.type;
-    if (type === 'User' || type === 'Assistant' || type === 'Update') {
+    if (isFromUser(type) || type === 'Assistant' || type === 'Update') {
         var mc = msgEl.querySelector('.msg-content');
         return mc ? markdownSourceOf(mc) : '';
     } else if (type === 'ToolStep') {

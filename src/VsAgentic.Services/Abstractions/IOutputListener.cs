@@ -67,6 +67,19 @@ public static class ProgressUpdateStep
     public const string ToolName = "ProgressUpdate";
 }
 
+/// <summary>
+/// The step for what the user answered when Claude asked in the middle of a
+/// turn: on a question card (AskUserQuestion), or in words on a permission
+/// prompt or a plan. The card or prompt is gone by then, so this is all the chat
+/// keeps of the answer. It quotes what was asked, except a plan, which stands in
+/// the chat as a card. Its text comes in one <see cref="OutputItem.Delta"/>, and
+/// the step completes at once.
+/// </summary>
+public static class QuestionAnswerStep
+{
+    public const string ToolName = "QuestionAnswer";
+}
+
 public interface IOutputListener
 {
     /// <summary>

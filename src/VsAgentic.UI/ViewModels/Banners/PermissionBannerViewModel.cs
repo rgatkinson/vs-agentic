@@ -293,12 +293,8 @@ public partial class PermissionBannerViewModel : ObservableObject, IQueuedPrompt
     /// alternative so Claude reads it as the tool_result and follows the new
     /// instructions instead of re-asking.</summary>
     [RelayCommand(CanExecute = nameof(CanSubmit))]
-    private void Submit()
-    {
-        var alt = (AlternativeText ?? "").Trim();
-        Resolve(PermissionDecision.Deny(
-            "The user declined to run this tool and asked you to do the following instead: " + alt));
-    }
+    private void Submit() =>
+        Resolve(PermissionDecision.Deny(PermissionAnswers.DoInstead(AlternativeText ?? "")));
 
     private static string FormatBody(PermissionRequest request)
     {

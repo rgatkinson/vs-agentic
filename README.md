@@ -123,8 +123,8 @@ Responses are rendered with full Markdown support — syntax-highlighted code bl
 - **Commands and skills.** Type `/` for a menu of the commands and skills Claude Code reports, including your own and those from plugins. The list fills after Claude's first answer
 - **Thinking summaries.** A **Thinking** step shows a short summary of what Claude thought before it answered
 - **Remarks and progress updates.** What Claude tells you while it works, on what it found and what it does next, stands in the chat between the folded steps, with a bullet in the accent color. The answer's bullet is grey. A subagent's remarks stay under its **Agent** step. The longer notes need a recent Claude Code; an older one leaves them in the **Thinking** step
-- **Plan card.** In plan mode, Claude's plan appears as a card: **Yes, accept edits**, **Yes, ask before edits**, or **Keep planning** with your feedback
-- **Questions.** Claude's questions appear as a card that you can answer with the mouse or the keyboard (**Alt+1…9** picks an option, **Ctrl+Enter** submits)
+- **Plan card.** In plan mode, Claude's plan appears as a card: **Yes, accept edits**, **Yes, ask before edits**, or **Keep planning** with your feedback, which stays in the chat below the plan
+- **Questions.** Claude's questions appear as a card that you can answer with the mouse or the keyboard (**Alt+1…9** picks an option, **Ctrl+Enter** submits). The questions and your answers then stay in the chat
 - **Pinned question.** When a turn ends with a question, it stays pinned above the message box until you reply, also while background tasks finish. **Show in chat** scrolls to it. When Claude offers answers, pick one or type your own and click **Send**
 - **Suggested next prompt.** A few seconds after a turn ends, the empty message box shows a suggested next message in grey. **Tab** takes it, ready to edit or send
 - **Message box.** The box grows with the text up to 10 lines. Drag the grip above it to make it taller; a double-click on the grip fits it to the text again
@@ -142,7 +142,7 @@ When Claude wants to run a tool that needs approval, a banner asks you:
 
 - **Allow** or **Deny**
 - **Allow for this session**, and under **More ways to allow**: **Always allow**, **Allow similar for this session** and **Always allow similar**
-- **Other…** — tell Claude what to do instead
+- **Other…** — tell Claude what to do instead. What you write stays in the chat
 - **View diff** — see a file change before you allow it
 
 The permission mode dropdown under the chat input changes the mode for that chat: **CLI setting**, **Manual**, **Accept edits**, **Plan**, **Auto** and **Bypass**. The **Run unattended** switch at its bottom lets Claude keep going: calls that need your approval are skipped instead of waiting for you.

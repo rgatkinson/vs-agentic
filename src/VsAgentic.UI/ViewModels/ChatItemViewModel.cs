@@ -7,7 +7,10 @@ namespace VsAgentic.UI.ViewModels;
 // "a background command failed". Shown in the open, never folded with steps.
 // Update: a note Claude writes for the user while it works (ProgressUpdateStep).
 // Shown in the open as well, except a subagent's.
-public enum ChatItemType { User, Assistant, ToolStep, Thinking, Notice, Update }
+// QuestionAnswer: what the user answered when Claude asked in the middle of a
+// turn (QuestionAnswerStep). Looks like a message from the user but does not
+// start a turn, so it neither names the session nor answers a pinned question.
+public enum ChatItemType { User, Assistant, ToolStep, Thinking, Notice, Update, QuestionAnswer }
 
 public partial class ChatItemViewModel : ObservableObject
 {

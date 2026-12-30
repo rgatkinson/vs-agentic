@@ -2240,13 +2240,15 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             var isThinking = item.ToolName == "Thinking";
             var isAgent = item.ToolName == "Agent";
             var isUpdate = item.ToolName == ProgressUpdateStep.ToolName;
+            var isQuestionAnswer = item.ToolName == QuestionAnswerStep.ToolName;
 
             var type = isAi ? ChatItemType.Assistant
                      : isThinking ? ChatItemType.Thinking
                      : isUpdate ? ChatItemType.Update
+                     : isQuestionAnswer ? ChatItemType.QuestionAnswer
                      : ChatItemType.ToolStep;
 
-            var streaming = isAi || isAgent || isThinking || isUpdate;
+            var streaming = isAi || isAgent || isThinking || isUpdate || isQuestionAnswer;
             var expanderTitle = isThinking ? "Thinking..." : item.Title;
             var vm = new ChatItemViewModel
             {
@@ -2499,7 +2501,12 @@ public partial class ChatSessionViewModel : ObservableObject, IDisposable
             _messageWriteTail = _messageWriteTail.ContinueWith(async _ =>
             {
                 try { await write(); }
-                catch { /* best effort */ }
+                catch (Exception ex)
+                {
+                    // The chat goes on, but what was written is missing when
+                    // the session is opened again.
+                    _logger.LogWarning(ex, "[VM] Could not save a message with the session");
+                }
             }, TaskScheduler.Default).Unwrap();
         }
     }
