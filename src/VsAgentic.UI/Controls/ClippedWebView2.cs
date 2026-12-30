@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Windows;
 using Microsoft.Web.WebView2.Wpf;
 
 namespace VsAgentic.UI.Controls;
@@ -31,6 +32,50 @@ public class ClippedWebView2 : WebView2
         }
 
         return handle;
+    }
+
+    // Where the layout wants the browser, whether it is parked or not.
+    private Rect _position = Rect.Empty;
+    private bool _isParked;
+
+    /// <summary>
+    /// Whether the browser is kept without a size, whatever the layout says.
+    /// See ChatWebView.Scale.cs for what that is for.
+    /// </summary>
+    public bool IsParked
+    {
+        get => _isParked;
+        set
+        {
+            if (_isParked == value) return;
+
+            _isParked = value;
+            if (!_position.IsEmpty) OnWindowPositionChanged(_position);
+        }
+    }
+
+    protected override void OnWindowPositionChanged(Rect rcBoundingBox)
+    {
+        _position = rcBoundingBox;
+        base.OnWindowPositionChanged(_isParked && !rcBoundingBox.IsEmpty ? new Rect(rcBoundingBox.Location, new Size(0, 0)) : rcBoundingBox);
+    }
+
+    /// <summary>
+    /// Makes the browser and its page read again which monitor they are on.
+    /// The page does so when it is shown, the browser when its size changes,
+    /// and neither does it for the other.
+    /// </summary>
+    public void RereadMonitor()
+    {
+        if (Visibility != Visibility.Visible) return;
+
+        var hadFocus = IsKeyboardFocusWithin;
+        Visibility = Visibility.Hidden;
+        Visibility = Visibility.Visible;
+        if (hadFocus) Focus();
+
+        IsParked = true;
+        IsParked = false;
     }
 
     [DllImport("user32.dll")]

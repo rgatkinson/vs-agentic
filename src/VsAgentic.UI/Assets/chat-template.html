@@ -3919,7 +3919,12 @@ document.addEventListener('click', function() {
 
 document.addEventListener('DOMContentLoaded', function() {
     _container = document.getElementById('chat-container');
+    // A change of size re-wraps the chat, and the browser reports the position
+    // it ends up at as a scroll, before the observer below is told of the new
+    // size. That is not the user scrolling up.
+    var seenWidth = _container.clientWidth, seenHeight = _container.clientHeight;
     _container.addEventListener('scroll', function() {
+        if (window.ResizeObserver && (_container.clientWidth !== seenWidth || _container.clientHeight !== seenHeight)) return;
         _userScrolledUp = !isNearBottom();
         updateScrollButton();
     });
@@ -3932,7 +3937,12 @@ document.addEventListener('DOMContentLoaded', function() {
     // new bottom edge until the next chunk of output arrives.
     if (window.ResizeObserver) {
         var reanchor = new ResizeObserver(function() {
+            seenWidth = _container.clientWidth;
+            seenHeight = _container.clientHeight;
+            // A taller chat can bring the end into view with nothing left to scroll.
+            if (_userScrolledUp) _userScrolledUp = !isNearBottom();
             if (!_userScrolledUp) scrollToBottom();
+            updateScrollButton();
         });
         reanchor.observe(_container);
     } else {

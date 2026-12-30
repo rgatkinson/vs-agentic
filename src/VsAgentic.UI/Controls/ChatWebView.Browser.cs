@@ -83,6 +83,7 @@ public partial class ChatWebView
         StopRetryTimer();
 
         var view = WebView;
+        ParkBrowser();
         if (!Host.Children.Contains(view)) Host.Children.Add(view);
         try
         {
@@ -334,6 +335,7 @@ public partial class ChatWebView
         _isClosed = true;
         StopRetryTimer();
         WatchDisplay(false);
+        UnwatchWindow();
     }
 
     /// <summary>

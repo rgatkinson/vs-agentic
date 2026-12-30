@@ -121,6 +121,8 @@ public partial class ChatWebView : UserControl
     {
         InitializeComponent();
         Loaded += OnLoaded;
+        Loaded += (_, _) => WatchWindow();
+        Unloaded += (_, _) => UnwatchWindow();
     }
 
     /// <summary>
