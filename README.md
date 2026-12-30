@@ -86,6 +86,7 @@ The debugger tools are off until you turn them on under **Debugger** in **Tools 
 - Sessions are saved per-workspace under `%AppData%\VsAgentic\workspaces\`
 - Conversation history is fully restored when you reopen VS
 - Auto-generated session titles based on your first message
+- A new session runs in the solution's folder. While the solution is still opening, **New Session** waits for it
 - Manage sessions from the **VsAgentic Sessions** panel:
   - **Rename** (or F2), **Pin to top**, **Archive**, and in the archive **Restore** or **Delete permanently**. Delete asks first
   - Search by session name and message content

@@ -210,9 +210,9 @@
                 </Grid>
             </Border>
             <Border Style="{StaticResource TableRowStyle}"
-                    AutomationProperties.Name="{Binding InputTokensDisplay, StringFormat='Input: {0} tokens'}">
+                    AutomationProperties.Name="{Binding InputTokensDisplay, StringFormat='Uncached input: {0} tokens'}">
                 <Grid>
-                    <TextBlock Text="Input" Style="{StaticResource GrayTextStyle}"/>
+                    <TextBlock Text="Uncached input" Style="{StaticResource GrayTextStyle}"/>
                     <TextBlock Text="{Binding InputTokensDisplay}" HorizontalAlignment="Right"/>
                 </Grid>
             </Border>

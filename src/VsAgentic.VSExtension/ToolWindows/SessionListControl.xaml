@@ -355,7 +355,7 @@
 
         <!-- Toolbar -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="4">
-            <Button Content="New Session" Command="{Binding NewSessionCommand}" />
+            <Button Content="{Binding NewSessionButtonText, FallbackValue=New Session}" Command="{Binding NewSessionCommand}" />
             <!-- Carries the archive count, so the user can see there is
                  something in there without opening it. -->
             <Button Content="{Binding ArchiveButtonText}" Command="{Binding ToggleArchiveViewCommand}" />

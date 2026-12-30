@@ -58,6 +58,13 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
     // awaited stops there, so the last solution event decides the workspace.
     private int _workspaceGeneration;
 
+    // The workspace switches under way. Until they are done, the list can still
+    // show the old workspace, and a new session is created in the one it shows.
+    private int _workspaceSwitches;
+
+    // Set at the end of InitializeAsync. The list can be on screen before that.
+    private bool _isInitialized;
+
     private static readonly SemaphoreSlim _openSessionGate = new(1, 1);
     private int _nextWindowId;
     private uint _solutionEventsCookie;
@@ -205,6 +212,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
 
         _sessionListViewModel = new SessionListViewModel();
         _sessionListViewModel.ConfirmDelete = ConfirmSessionDelete;
+        _sessionListViewModel.WorkspaceReady = WaitForSolutionAsync;
 
         // Initialize persistence and load saved sessions
         await InitializeSessionPersistenceAsync();
@@ -321,6 +329,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
                 ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         }
 
+        _isInitialized = true;
         Initialized?.Invoke();
 
         // Read on the main thread we are still on, so the update checks below can run
@@ -742,6 +751,61 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         return null;
     }
 
+    /// <summary>
+    /// Whether a solution is opening that is not the workspace yet. A new
+    /// solution counts until Visual Studio says that it is open, which it puts
+    /// off while it creates the first project.
+    /// </summary>
+    private bool IsSolutionOpening()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        if (GetService(typeof(SVsSolution)) is not IVsSolution solution) return false;
+
+        // Its projects can still be loading. The folder is all a chat needs.
+        if (SameWorkspace(_solutionDirectory, GetSolutionDirectory())) return false;
+
+        return IsTrue((int)__VSPROPID.VSPROPID_IsSolutionOpening)
+            || IsTrue((int)__VSPROPID2.VSPROPID_IsOpenNotificationPending);
+
+        bool IsTrue(int property)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            return Microsoft.VisualStudio.ErrorHandler.Succeeded(solution.GetProperty(property, out var value)) && value is true;
+        }
+    }
+
+    /// <summary>
+    /// Waits while a solution is opening, and then until the list shows its
+    /// sessions. The list is on screen seconds before the solution is open, and
+    /// a new session is created in the workspace the list shows: without the
+    /// wait, one created in between would run in the user profile.
+    /// </summary>
+    private async Task WaitForSolutionAsync()
+    {
+        await JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (!IsWorkspaceChanging()) return;
+
+        // Asked over and over rather than taken from the solution events, so
+        // the wait also ends when the opening fails or is cancelled.
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (IsWorkspaceChanging())
+            await Task.Delay(100);
+
+        // The event for the opening may be still to come. Does nothing when the
+        // workspace is right already.
+        await SwitchWorkspaceAsync(GetSolutionDirectory()
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+        Log.Information("[Workspace] A new session waited {Seconds:0.0} s for {Folder}", waited.Elapsed.TotalSeconds, _solutionDirectory);
+
+        bool IsWorkspaceChanging()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            return !_isInitialized || _workspaceSwitches > 0 || IsSolutionOpening();
+        }
+    }
+
     public static async Task ShowSessionListWindowAsync()
     {
         if (_instance is null) return;
@@ -765,10 +829,16 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
 
         await ShowSessionListWindowAsync();
 
+        var vm = _instance._sessionListViewModel;
+        if (vm is null) return;
+
+        // While a solution is opening, the sessions counted below would be
+        // those of the user profile.
+        await vm.WaitForWorkspaceAsync();
+
         // Only create a new empty session when there are no existing sessions,
         // to avoid accumulating empty sessions on every reload/startup.
-        var vm = _instance._sessionListViewModel;
-        if (vm is not null && vm.Sessions.Count == 0)
+        if (vm.Sessions.Count == 0)
         {
             vm.NewSessionCommand.Execute(null);
         }
@@ -1368,6 +1438,7 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
         var generation = ++_workspaceGeneration;
         Log.Information("[Workspace] Switching from {OldFolder} to {NewFolder}", _solutionDirectory, newSolutionDirectory);
 
+        _workspaceSwitches++;
         try
         {
             // Copies, because closing a window removes it from _openChats.
@@ -1423,6 +1494,10 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents
             // Logged rather than thrown: this runs from a solution event, as a
             // task nothing waits on, so a throw would vanish.
             Log.Error(ex, "[Workspace] Could not switch to {Folder}", newSolutionDirectory);
+        }
+        finally
+        {
+            _workspaceSwitches--;
         }
     }
 

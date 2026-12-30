@@ -204,6 +204,27 @@ public partial class SessionListViewModel : ObservableObject
     public Func<SessionInfo, bool>? ConfirmDelete { get; set; }
 
     /// <summary>
+    /// Completes once the list shows the workspace a new session belongs in.
+    /// The host supplies it, because only the shell knows that a solution is
+    /// still opening; until it is open, the list shows the sessions of the user
+    /// profile. Left null a new session does not wait.
+    /// </summary>
+    public Func<Task>? WorkspaceReady { get; set; }
+
+    /// <summary>
+    /// True while something waits for <see cref="WorkspaceReady"/>.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NewSessionButtonText))]
+    private bool _isWaitingForWorkspace;
+
+    /// <summary>
+    /// Label of the button that creates a session. A solution can take long to
+    /// open, so while the button waits for one it says so.
+    /// </summary>
+    public string NewSessionButtonText => IsWaitingForWorkspace ? "Waiting for the solution…" : "New Session";
+
+    /// <summary>
     /// Shortest term that is also looked up in the conversations. A single
     /// character matches nearly every session and says nothing.
     /// </summary>
@@ -454,12 +475,34 @@ public partial class SessionListViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Creates a session and asks for it to be opened.
+    /// Waits until the list shows the workspace a new session belongs in.
+    /// </summary>
+    public async Task WaitForWorkspaceAsync()
+    {
+        // Nearly always ready at once; the label must not flicker then.
+        if (WorkspaceReady?.Invoke() is not { IsCompleted: false } ready) return;
+
+        IsWaitingForWorkspace = true;
+        try
+        {
+            await ready;
+        }
+        finally
+        {
+            IsWaitingForWorkspace = false;
+        }
+    }
+
+    /// <summary>
+    /// Creates a session and asks for it to be opened. Waits first while a
+    /// solution is opening, so that the session is created in its folder.
     /// </summary>
     /// <returns>The entry it was opened with.</returns>
     [RelayCommand]
     public async Task<SessionInfo> NewSessionAsync()
     {
+        await WaitForWorkspaceAsync();
+
         // A new session is never archived, so it would be created into a list
         // that cannot show it.
         ShowArchived = false;

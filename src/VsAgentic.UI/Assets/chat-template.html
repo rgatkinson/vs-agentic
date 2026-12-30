@@ -2307,10 +2307,7 @@ function addMessage(id, type, dataJson) {
                         if (existingLink) {
                             existingLink.style.display = '';
                         } else {
-                            // Measure scrollHeight BEFORE adding capped class so
-                            // overflow:hidden doesn't clamp the reported height.
-                            var fullHeight = c.scrollHeight;
-                            if (fullHeight > 200) {
+                            if (hasTextBelow(c, THINKING_CAP)) {
                                 c.classList.add('capped');
                                 var link = document.createElement('span');
                                 link.className = 'show-more-link';
@@ -2322,6 +2319,7 @@ function addMessage(id, type, dataJson) {
                                     link.textContent = isCapped ? 'Show less' : 'Show more';
                                 });
                                 c.parentNode.insertBefore(link, c.nextSibling);
+                                watchCap(c, THINKING_CAP);
                             }
                         }
                     });
@@ -2334,7 +2332,7 @@ function addMessage(id, type, dataJson) {
         });
         var content = document.createElement('div');
         content.className = 'thinking-content msg-streaming-content';
-        content.textContent = data.Content || '';
+        content.textContent = thinkingText(data.Content);
         div.appendChild(header);
         div.appendChild(content);
     }
@@ -2436,6 +2434,13 @@ function placeMessage(div, type, data) {
     }
 }
 
+// A thinking summary arrives with a blank line after each paragraph, the last
+// one included. The block keeps line breaks as they are, so that one would
+// stand as empty space below the text.
+function thinkingText(content) {
+    return (content || '').trimEnd();
+}
+
 var _pendingContent = {};
 function updateContent(id, contentMarkdown) {
     // One frame draws the latest of the updates that came before it. A page
@@ -2461,7 +2466,7 @@ function updateContent(id, contentMarkdown) {
             }
         } else if (type === 'ToolStep' || type === 'Thinking') {
             var sc = el.querySelector('.msg-streaming-content');
-            if (sc) sc.textContent = contentMarkdown;
+            if (sc) sc.textContent = type === 'Thinking' ? thinkingText(contentMarkdown) : contentMarkdown;
         }
         maybeScrollToBottom();
     });
@@ -2890,12 +2895,55 @@ function setBody(id, bodyContent, bodyMode) {
     maybeScrollToBottom();
 }
 
+// The heights at which the CSS caps a thinking block and a step's body.
+var THINKING_CAP = 200;
+var BODY_CAP = 120;
+
+// Whether a block has text below its cap, so that a show-more link has
+// something to show. The block's height cannot tell: it also counts the padding
+// and margins below the last line. The block has to be visible: this reads
+// where its lines are.
+function hasTextBelow(content, cap) {
+    var edge = content.getBoundingClientRect().top + cap;
+    var walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    var range = document.createRange();
+    while (walker.nextNode()) {
+        if (!walker.currentNode.nodeValue.trim()) continue;
+        range.selectNodeContents(walker.currentNode);
+        // A pixel of room, for rounding.
+        if (range.getBoundingClientRect().bottom > edge + 1) return true;
+    }
+    return false;
+}
+
+// A link made in a narrow pane has nothing left to show once the pane is wide
+// enough for all of the text. It goes then, and the cap with it. Opening a
+// folded block changes its size too, so a pane that was widened in the meantime
+// counts.
+var _capObserver = window.ResizeObserver && new ResizeObserver(function(entries) {
+    entries.forEach(function(entry) {
+        var content = entry.target;
+        // Folded away: its lines are nowhere.
+        if (content.offsetParent === null || hasTextBelow(content, content._cap)) return;
+        _capObserver.unobserve(content);
+        content.classList.remove('capped');
+        var link = content.nextElementSibling;
+        if (link && link.classList.contains('show-more-link')) link.remove();
+    });
+});
+
+// For a block that was just given a show-more link.
+function watchCap(content, cap) {
+    content._cap = cap;
+    if (_capObserver) _capObserver.observe(content);
+}
+
 // Caps a rendered body at the height the CSS allows and gives it a show-more
 // link, unless it is short enough to stand on its own. The element has to be
-// visible: this reads scrollHeight.
+// visible, for hasTextBelow.
 function applyBodyCap(el, body) {
     delete body.dataset.capPending;
-    if (body.scrollHeight <= 120) {
+    if (!hasTextBelow(body, BODY_CAP)) {
         body.classList.remove('capped');
         return;
     }
@@ -2912,6 +2960,7 @@ function applyBodyCap(el, body) {
         link.textContent = isCapped ? 'Show less' : 'Show more';
     });
     body.parentNode.insertBefore(link, body.nextSibling);
+    watchCap(body, BODY_CAP);
 }
 
 // The cap stays only when it hides enough to be worth a click: a prompt a few
@@ -2938,6 +2987,7 @@ function applyPromptCap(content, source) {
             if (!isCapped) _container.scrollTop += link.getBoundingClientRect().top - linkTop;
         });
         content.parentNode.insertBefore(link, content.nextSibling);
+        watchCap(content, PROMPT_CAP);
     }
     // Either way the prompt's height changed after the scroll that placed it.
     if (!_userScrolledUp) scrollToBottom();

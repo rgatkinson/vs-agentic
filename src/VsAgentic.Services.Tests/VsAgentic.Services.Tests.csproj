@@ -28,6 +28,8 @@
     <ProjectReference Include="..\VsAgentic.Services.Tests.FakeCli\VsAgentic.Services.Tests.FakeCli.csproj" />
     <!-- To make a recording for the Windows recognizer: the engine speaks it. -->
     <Reference Include="System.Speech" />
+    <!-- For a UI thread: the session list may only be changed on the one that made it. -->
+    <Reference Include="WindowsBase" />
   </ItemGroup>
 
 </Project>
