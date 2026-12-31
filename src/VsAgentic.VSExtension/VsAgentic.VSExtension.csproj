@@ -103,14 +103,6 @@
       The brackets are required to stop NuGet from silently upgrading on
       a restore. See AssemblyResolveBootstrap.cs for the runtime side of
       the contract.
-
-      The NU1903 warnings for System.Text.Json 10.0.0 (GHSA-jhxf-6qff-p2jg
-      and GHSA-mr7c-36pq-2g89, fixed in 10.0.16) are expected and left
-      visible on purpose. Raising the pin would not fix them: the DLL that
-      runs is the one VS supplies, so the fix has to come from a VS update.
-      It could also stop the extension loading, because devenv.exe.config
-      only redirects versions up to VS's own (10.0.14 in VS 18.13). The
-      copy we do ship, in VsAgentic.Services.McpPermissionServer, is patched.
     -->
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="[10.0.0]" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="[10.0.0]" ExcludeAssets="runtime" />
@@ -124,6 +116,19 @@
     <PackageReference Include="System.Threading.Channels" Version="[10.0.0]" ExcludeAssets="runtime" />
     <PackageReference Include="System.Diagnostics.DiagnosticSource" Version="[10.0.0]" ExcludeAssets="runtime" />
     <PackageReference Include="System.IO.Pipelines" Version="[10.0.0]" ExcludeAssets="runtime" />
+    <!--
+      NuGet Audit flags the System.Text.Json pin above, and the same pin in
+      VsAgentic.Services and VsAgentic.UI. It is what we compile against, not
+      what runs: the VSIX ships no System.Text.Json.dll, and devenv.exe.config
+      redirects every version to Visual Studio's own copy. Raising the pin
+      fixes nothing and asks for an assembly version (each patch raises it)
+      that Visual Studio may not redirect to. The fix comes with a Visual
+      Studio update. Only these advisories are suppressed, so new ones still
+      show. VsAgentic.Services.McpPermissionServer ships its own copy and is
+      kept on a fixed version instead.
+    -->
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-jhxf-6qff-p2jg" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-mr7c-36pq-2g89" />
 
     <!--
       Not in VS — ship these. Serilog pinned to 4.2.0 because

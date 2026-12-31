@@ -6,6 +6,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
+using VsAgentic.Services.Models;
 using VsAgentic.Services.Services;
 using VsAgentic.UI.ViewModels;
 using Xunit;
@@ -46,7 +47,7 @@ public sealed class NewSessionWaitTests : IDisposable
         solutionOpen.SetResult(true);
         var session = await creating;
 
-        Assert.Equal(Solution, session.WorkspaceFolder);
+        Assert.Equal(Solution, session.FolderPath);
         Assert.Same(session, Assert.Single(opened));
         Assert.Same(session, Assert.Single(list.Sessions));
         Assert.Equal(session.PersistedId, Assert.Single(await _store.GetSessionIndexAsync(Solution)).Id);
@@ -81,7 +82,7 @@ public sealed class NewSessionWaitTests : IDisposable
 
         var session = await list.NewSessionAsync();
 
-        Assert.Equal(Profile, session.WorkspaceFolder);
+        Assert.Equal(Profile, session.FolderPath);
         Assert.Same(session, Assert.Single(opened));
         Assert.Empty(labels);
     });
@@ -98,6 +99,41 @@ public sealed class NewSessionWaitTests : IDisposable
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => waiting);
         Assert.Equal("New Session", list.NewSessionButtonText);
+    });
+
+    [Fact]
+    public void An_empty_session_moves_to_the_folder_the_list_shows_and_one_with_messages_does_not() => OnUiThread(async () =>
+    {
+        var (list, _) = await ListOfAsync(Profile);
+        var empty = await list.NewSessionAsync();
+        var used = await list.NewSessionAsync();
+        await _store.AppendMessageAsync(Profile, used.PersistedId!.Value, new PersistedMessage { ItemType = "User", Content = "Hello" });
+        await list.LoadSessionsAsync(_store, Solution);
+
+        Assert.True(await list.MoveNewSessionAsync(empty));
+        Assert.False(await list.MoveNewSessionAsync(used));
+
+        Assert.Equal(Solution, empty.FolderPath);
+        Assert.Same(empty, Assert.Single(list.Sessions));
+        Assert.Equal(empty.PersistedId, Assert.Single(await _store.GetSessionIndexAsync(Solution)).Id);
+        Assert.Equal(Profile, used.FolderPath);
+        Assert.Equal(used.PersistedId, Assert.Single(await _store.GetSessionIndexAsync(Profile)).Id);
+    });
+
+    // A solution that opens and closes again before its new chats have moved.
+    [Fact]
+    public void A_session_whose_folder_the_list_came_back_to_takes_its_row_there() => OnUiThread(async () =>
+    {
+        var (list, _) = await ListOfAsync(Profile);
+        var session = await list.NewSessionAsync();
+        await list.LoadSessionsAsync(_store, Solution);
+        await list.LoadSessionsAsync(_store, Profile);
+        Assert.NotSame(session, Assert.Single(list.Sessions));
+
+        Assert.True(await list.MoveNewSessionAsync(session));
+
+        Assert.Same(session, Assert.Single(list.Sessions));
+        Assert.Equal(Profile, session.FolderPath);
     });
 
     private async Task<(SessionListViewModel List, List<SessionInfo> Opened)> ListOfAsync(string folder)
