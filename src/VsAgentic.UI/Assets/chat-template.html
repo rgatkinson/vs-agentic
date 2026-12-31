@@ -997,6 +997,7 @@ body::after {
     padding: 10px 12px;
     margin: 0.5em 0;
     overflow-x: auto;
+    tab-size: 4;
 }
 .md-content pre code {
     background: none;
@@ -1405,8 +1406,8 @@ function linkifyFilePaths(container) {
 // the item whose paragraph it continues. A code fence moves with its item but
 // its lines are not read as markdown. A fence inside an item gets a blank line
 // before it, without which showdown renders the code inline, and one after it,
-// without which showdown joins the next line to the item. A quote inside an
-// item needs the blank line before it too. A blockquote outside a list is
+// without which showdown joins the next line to the item. A quote, a heading or a
+// table inside an item needs the blank line before it too. A blockquote is
 // re-indented on its own, without its "> " prefix. An HTML block is not read as
 // markdown by showdown, except for its code fences, so its lines stay as they
 // are. Inside an item showdown does read it as markdown, which only <pre> cannot
@@ -1414,7 +1415,7 @@ function linkifyFilePaths(container) {
 //
 // Two things showdown does not read at an item's indentation: a rule, which is
 // written as <hr />, and a link definition, which moves to the start of the line.
-function indentListsForShowdown(text) {
+function indentListsForShowdown(text, converter) {
     function spaces(n) { return new Array(n + 1).join(' '); }
     function leadingSpaces(s) { return s.length - s.replace(/^ +/, '').length; }
     // `start` is the column `s` starts at; tab stops count from the line's start.
@@ -1427,7 +1428,7 @@ function indentListsForShowdown(text) {
     }
     // A quoted line without its ">" and the one column of space after it.
     function unquote(s) {
-        var prefix = /^ {0,3}>/.exec(s)[0];
+        var prefix = /^ *>/.exec(s)[0];
         return expandLeadingTabs(s.slice(prefix.length), prefix.length).replace(/^ /, '');
     }
     // Move a line's indentation from column `from` to column `to`, keeping any
@@ -1437,6 +1438,7 @@ function indentListsForShowdown(text) {
     // The line that opens a code fence. Backticks that close again on the same
     // line are inline code: "```npm test``` runs the tests".
     var fenceOpener = /^ {0,3}(`{3,}(?!.*`)|~{3,})/;
+    var itemMarker = /^( *)([*+-]|\d{1,9}[.)])( +|$)/;
     // A link definition, with nothing else on the line: [1]: http://x.com "Title"
     var linkDefinition = /^ {0,3}\[[^\]]+\]: *<?[^>\s]+>?(?: +["'(].+["')])? *$/;
 
@@ -1447,8 +1449,29 @@ function indentListsForShowdown(text) {
 
     // Whether a line, without its container's indentation, closes the fence.
     function closesFence(s, marker) {
-        var closer = /^ {0,3}(`{3,}|~{3,}) *$/.exec(s);
+        var closer = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(s);
         return !!closer && closer[1].charAt(0) === marker.charAt(0) && closer[1].length >= marker.length;
+    }
+    // Whether the line closes the open fence.
+    function isCloser(s) {
+        s = expandLeadingTabs(s, 0);
+        return closesFence(s.slice(Math.min(fence.from, leadingSpaces(s))), fence.marker);
+    }
+    function endFence() {
+        out.push('', spaces(fence.to) + fence.marker + fence.marker, '');
+        fence = null;
+        prevBlank = true;  // no paragraph for the next line to continue
+    }
+    // Whether a line starts a block that showdown reads in an item only after a
+    // blank line. A table starts where the `next` line is its row of dashes.
+    function startsBlock(s, next) {
+        return fenceOpener.test(s) || /^ {0,3}(>|#{1,6} )/.test(s) || (/\|/.test(s) && /^(?=.*\|)[\s|:-]*--[\s|:-]*$/.test(next || ''));
+    }
+    function blankLine() { if (out[out.length - 1]) out.push(''); }
+    // A comment keeps apart what showdown would join.
+    function separate(column) {
+        blankLine();
+        out.push(spaces(column) + '<!-- -->', '');
     }
     // The last line of the HTML block that starts at column `base` of line
     // `start`, or -1 when none starts there or it is not closed (yet). A
@@ -1482,21 +1505,22 @@ function indentListsForShowdown(text) {
 
     var out = [];
     // The open list items, innermost last: { from: the column its text starts
-    // at in the input, to: the column its sub-items and other lines get in the output }.
+    // at in the input, to: the column its sub-items and other lines get in the output,
+    // kind: what follows its number }.
     var items = [];
-    var fence = null;  // the open code fence: { marker: '```', from: column, to: column }
-    var prevBlank = true;
-    var inQuote = false;  // the line above is part of a quote inside an item
+    var fence = null;  // the open code fence: { marker: '```', from: column, to: column, isClosed: further down }
+    var prevBlank = true;  // there is no text right above that this line could go on with
+    var inQuote = false;  // the line above is text of a quote
     for (var i = 0; i < lines.length; i++) {
         var line = expandLeadingTabs(lines[i], 0);
         var indent = leadingSpaces(line);
+        // A fence that no line closes ends with its item.
+        if (fence && !fence.isClosed && items.length && indent < items[items.length - 1].from && /\S/.test(line)) endFence();
         if (fence) {
-            out.push(shiftLine(line, fence.from, fence.to));
-            if (closesFence(line.slice(Math.min(fence.from, indent)), fence.marker)) {
-                fence = null;
-                if (items.length) out.push('');
-                prevBlank = true;  // no paragraph for the next line to continue
-            }
+            // Showdown makes spaces of tabs. In code they matter, so they are
+            // hidden from it, and renderMd puts them back.
+            if (isCloser(line)) endFence();
+            else out.push(shiftLine(leadingSpaces(lines[i]) < fence.from ? line : lines[i], fence.from, fence.to).replace(/\t/g, '\uFDD0'));
             continue;
         }
         if (/^\s*$/.test(line)) {
@@ -1513,49 +1537,71 @@ function indentListsForShowdown(text) {
         for (; depth < items.length && items[depth].from <= indent; depth++) base = items[depth].from;
         var htmlEnd = htmlBlockEnd(i, base);
         if (htmlEnd >= 0 && (!depth || /^ {0,3}<pre\b/i.test(line.slice(base)))) {
-            if (items.length && !prevBlank) out.push('');
+            if (items.length) blankLine();
             items.length = 0;
+            if (!depth && /^ {0,3}<details\b/i.test(line)) {
+                // From its first blank line on, <details> has markdown in it, but not
+                // to showdown. (It encodes code again in a <pre> that starts a line.)
+                while (i < htmlEnd && /\S/.test(lines[i])) out.push(lines[i++]);
+                out.push(converter.makeHtml(indentListsForShowdown(lines.slice(i, htmlEnd).join('\n'), converter)).replace(/^<pre/gm, '    <pre'));
+                i = htmlEnd;
+            }
             for (; i <= htmlEnd; i++) out.push(depth ? shiftLine(expandLeadingTabs(lines[i], 0), base, 0) : lines[i]);
             i--;
             prevBlank = true;
             inQuote = false;
             continue;
         }
-        if (!depth && indent <= 3 && line.charAt(indent) === '>') {
-            // A quote at the start of the line ends the list above it.
-            if (items.length && !prevBlank) out.push('');
-            items.length = 0;
+        var ended = items[depth];  // the outermost of the items the line is not in
+        var top = items[depth - 1];
+        var to = top ? top.to : 0;
+        var rest = line.slice(base);
+        if (/^ {0,3}>/.test(rest)) {
+            if (!inQuote || ended) separate(to);  // from a quote above it
+            items.length = depth;
             var quoted = [];
-            for (; i < lines.length && /^ {0,3}>/.test(lines[i]); i++) quoted.push(unquote(lines[i]));
+            var quoteLine = new RegExp('^ {' + base + ',' + (base + 3) + '}>');
+            for (; i < lines.length && quoteLine.test(expandLeadingTabs(lines[i], 0)); i++) quoted.push(unquote(expandLeadingTabs(lines[i], 0)));
             i--;
-            indentListsForShowdown(quoted.join('\n')).split('\n').forEach(function (q) { out.push(q ? '> ' + q : '>'); });
-            prevBlank = false;
-            inQuote = false;
+            var quote = indentListsForShowdown(quoted.join('\n'), converter).split('\n');
+            quote.forEach(function (q) { out.push(spaces(to) + (q ? '> ' + q : '>')); });
+            // The next line can go on with the quote's text, if that is what it ends with.
+            inQuote = !!quote[quote.length - 1];
+            prevBlank = !inQuote;
+            if (prevBlank) blankLine();
             continue;
         }
-        var isBreak = /^ {0,3}([-*_])(?: *\1){2,} *$/.test(line.slice(base));
-        var isDefinition = items.length > 0 && linkDefinition.test(line.slice(base));
-        var marker = isBreak ? null : /^( *)([*+-]|\d{1,9}\.)( +|$)/.exec(line);
-        var top = items[items.length - 1];
+        var isBreak = /^ {0,3}([-*_])(?: *\1){2,} *$/.test(rest);
+        var isHeading = /^ {0,3}#{1,6} /.test(rest);
+        var isDefinition = items.length > 0 && linkDefinition.test(rest);
+        var underRow = i > 0 && /^\s*\|/.test(lines[i - 1]);  // of a table
+        var underText = !prevBlank && !inQuote && !ended && !underRow;
+        var isLast = i === lines.length - 1;
+        // Dashes right under a line of text are a heading's underline, not a rule.
+        // A dash that ends the text is an item that streams in.
+        var isUnderline = underText && /^ {0,3}(-+|=+) *$/.test(rest) && !(isLast && /^ *- *$/.test(rest));
+        var marker = isBreak || isUnderline ? null : itemMarker.exec(line);
+        // Right under a line of text, a year ("1986."), the end of a bracket ("2)")
+        // or a marker alone is more of that text. "4." is a list that goes on there.
+        if (marker && underText && (!/^([*+-]|\d{1,2}\.|1\))$/.test(marker[2]) || (!isLast && marker[0] === line))) {
+            line = line.replace(/^( *\d+)([.)])/, '$1\\$2');
+            marker = null;
+        }
         // A line continuing the paragraph above it, inside an item, may be
         // indented less than the item's text ("lazy continuation").
-        if (!marker && !isBreak && !isDefinition && top && !prevBlank && indent < top.from
-            && !/^ {0,3}[#>|]/.test(line) && !fenceOpener.test(line)) {
-            out.push(spaces(top.to) + line.slice(indent));
+        if (!marker && !isBreak && !isDefinition && ended && !prevBlank && !startsBlock(rest, lines[i + 1])) {
+            out.push(spaces(items[items.length - 1].to) + line.slice(indent));
             continue;
         }
-        while (items.length && indent < items[items.length - 1].from) items.pop();
-        top = items[items.length - 1];
-        var to = top ? top.to : 0;
+        items.length = depth;
         if (isDefinition) {
             out.push(line.slice(indent));
             continue;
         }
-        // Dashes right under a line of text are a heading's underline, not a rule.
-        if (isBreak && top && (prevBlank || !/^ *-+ *$/.test(line))) {
-            if (!prevBlank) out.push('');
-            out.push(spaces(to) + '<hr />');
-            out.push('');
+        if ((isBreak && (top || !underText)) || isHeading || isUnderline) {
+            if (!isUnderline) blankLine();
+            out.push(spaces(to) + (isBreak && !isUnderline ? '<hr />' : line.slice(indent)), '');
+            if (isUnderline && top) separate(to);
             prevBlank = true;
             inQuote = false;
             continue;
@@ -1565,51 +1611,57 @@ function indentListsForShowdown(text) {
             // indented code and starts 1 space after it.
             var gap = marker[3].length;
             var itemFrom = indent + marker[2].length + (gap >= 1 && gap <= 4 ? gap : 1);
-            items.push({ from: itemFrom, to: to + 4 });
-            // A fence can open on the item's own line ("- ```bash"). Its lines
-            // belong to the item, and its closer must not be read as an opener.
-            // Showdown renders it as code only on a line of its own after a
-            // blank line, so the marker goes on a line by itself. "* " stands
-            // in for "- ": after a line of text, showdown reads a lone "- " as
-            // a heading underline.
-            var itemOpener = fenceOpener.exec(line.slice(itemFrom));
-            if (itemOpener) {
-                out.push(spaces(to) + (marker[2] === '-' ? '*' : marker[2]) + ' ');
-                out.push('');
-                out.push(spaces(to + 4) + line.slice(itemFrom));
-                fence = { marker: itemOpener[1], from: itemFrom, to: to + 4 };
-            } else {
-                out.push(spaces(to) + line.slice(indent));
+            var isEmpty = marker[0] === line;
+            var itemText = line.slice(itemFrom);
+            var kind = marker[2].replace(/[\d*+-]/g, '');  // '.', ')' or, for a bullet, ''
+            // Showdown numbers a list right after one of another kind like the first.
+            if (ended ? ended.kind !== kind : inQuote) separate(to);
+            inQuote = false;
+            items.push({ from: itemFrom, to: to + 4, kind: kind });
+            // A block can start on the item's own line ("- ```bash", "- 1. a").
+            // Showdown reads it only on a line of its own after a blank line, so
+            // the marker goes on a line by itself, with a comment, as showdown
+            // knows no item without text. It knows no "1)" either.
+            var item = spaces(to) + marker[2].replace(')', '.');
+            if (isEmpty || startsBlock(itemText, lines[i + 1]) || /^\d+[.)] /.test(itemText)) {
+                out.push(item + ' <!-- -->', '');
+                if (!isEmpty) lines[i--] = spaces(itemFrom) + itemText;
+                prevBlank = true;
+                continue;
             }
-            inQuote = line.charAt(itemFrom) === '>';
+            out.push(item + line.slice(indent + marker[2].length));
+            prevBlank = false;
         } else {
-            var from = top ? top.from : 0;
-            var opener = fenceOpener.exec(line.slice(Math.min(from, indent)));
-            var isQuote = top && /^ {0,3}>/.test(line.slice(from));
-            if (top && !prevBlank && (opener || (isQuote && !inQuote))) out.push('');
-            if (isQuote) inQuote = true;
+            var from = base;
+            var opener = fenceOpener.exec(rest);
+            if (ended || (top && !underRow && startsBlock(rest, lines[i + 1]))) blankLine();
             if (opener) {
                 // The code starts at the fence's own column, which can be
                 // further in than the item's text.
                 from = indent;
                 fence = { marker: opener[1], from: from, to: to };
+                fence.isClosed = lines.slice(i + 1).some(isCloser);
+                // Showdown ends the code at any line that starts with the marker,
+                // whatever follows it. So it gets the fence twice as long.
+                line = line.replace(opener[1], '$&$&');
                 inQuote = false;
             }
             out.push(shiftLine(line, from, to));
+            prevBlank = isBreak || (prevBlank && indent - base >= 4);  // a rule or indented code is no text
         }
-        prevBlank = false;
     }
+    if (fence) endFence();
     return out.join('\n');
 }
 
 function renderMd(text) {
     if (!text) return '';
-    return converter.makeHtml(indentListsForShowdown(text));
+    return converter.makeHtml(indentListsForShowdown(text, converter)).replace(/\uFDD0/g, '\t');
 }
 
 function renderUserMd(text) {
     if (!text) return '';
-    return userConverter.makeHtml(indentListsForShowdown(text));
+    return userConverter.makeHtml(indentListsForShowdown(text, userConverter)).replace(/\uFDD0/g, '\t');
 }
 
 // Keep the markdown a block was rendered from, so the copy button can hand

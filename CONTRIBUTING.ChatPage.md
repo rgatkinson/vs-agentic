@@ -18,4 +18,5 @@ node src/VsAgentic.Services.Tests/ChatPage/run.js C:\temp\changed.html # another
 without Edge the test of the whole page.
 
 **To add a case,** add a line to `cases.js`: a name, the Markdown, and the HTML that it should
-become. That is what GitHub makes of it, not what the page happens to make of it today.
+become. That is what GitHub makes of it, not what the page happens to make of it today. Where
+the page differs from GitHub on purpose, a comment above the case says why.

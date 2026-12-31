@@ -105,7 +105,8 @@ function testRandomTexts(page) {
     const blocks = ['w', '  w', '   w', '     w', '\tw', '- w', '  - w', '    - w', '* w', '1. w', '   - w', '10. w', '1) w', '- [ ] w',
         '- > w', '- # w', '> w', '  > w', '## w', '---', '* * *', '', '', '```js', '  ```', '   ```', '    ```', '- ```', '```w```',
         '| w | w |', '|---|---|', '**w**', '<br>', '[w](http://a.b)', '<details>', '</details>', '<pre>', '</pre>', '  <pre>', '  </pre>'];
-    const words = text => (text.replace(/<[^>]*>/g, ' ').match(/w\d+/g) || []).join(' ');
+    // In a text cut off behind "```w1", w1 is the language of the code.
+    const words = text => (text.replace(/<code class="(w\d+)[^>]*>|<[^>]*>/g, ' $1 ').match(/w\d+/g) || []).join(' ');
     let seed = 1;
     const random = limit => {
         seed = (seed * 1103515245 + 12345) & 0x7fffffff;
