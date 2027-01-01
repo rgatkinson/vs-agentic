@@ -51,7 +51,7 @@ States: `todo`, `ready` (in the PR folder, checked, waiting for the user to comm
 |---|---|---|---|---|---|---|
 | 1 | 1 | Streamed reply stuck at its first words | | submitted | `fix/streamed-reply` | [494](https://github.com/adospace/vs-agentic/pull/494) |
 | 2 | 4 | Saved messages lost while the file is read | | submitted | `fix/lost-saved-messages` | [495](https://github.com/adospace/vs-agentic/pull/495) |
-| 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | ready | `feature/permission-reason` | |
+| 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
 | 4 | 20 | Use Chrome browser option | | todo | | |
 | 5 | 2 | Markdown rendering, with the page tests | | todo | | |
 | 6 | 3 | "Show more" links with nothing behind them | 2, for its test | todo | | |
@@ -236,5 +236,5 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | # | How the PR differs from `rgatkinson` |
 |---|---|
 | 1 | Same code |
-| 4 | Same code. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
+| 4 | Same code, also after the review of 2026-12-31 (no copy into the live file any more), which was fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
