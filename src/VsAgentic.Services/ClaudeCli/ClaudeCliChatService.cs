@@ -47,7 +47,10 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     private readonly ClaudeCliProcessHost _host;
     private readonly ILogger _logger;
 
+    // The session to resume. Cleared with the chat, and after that the process that
+    // ran until then does not set it again. Both guarded by _dispatcherLock.
     private string? _cliSessionId;
+    private bool _sessionCleared;
     private decimal _cumulativeCostUsd;
     // Reads the events of the process. After that has ended, it cleans up what
     // the process left open, and the next start waits for it.
@@ -288,6 +291,12 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                 : StreamJsonProtocol.BuildUserTextMessage(userMessage, turn.MessageUuid, note);
             await _host.WriteLineAsync(line, cancellationToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stop, before the message was out.
+            ClearActiveTurn(turn);
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[ClaudeCli] Failed to write user message to stdin");
@@ -369,6 +378,8 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                 // although the switch is on.
                 lock (_permissionLock) _promptsAtStart = _host.PermissionPromptsDenied;
 
+                // The session that this process reports is the chat's.
+                lock (_dispatcherLock) _sessionCleared = false;
                 _capabilities = CliCapabilities.None;
                 _lastInit = null;
                 lock (_reportedMcpProblems) { _reportedMcpProblems.Clear(); }
@@ -414,12 +425,16 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         Task? previous;
         lock (_dispatcherLock) previous = _dispatcherTask;
         if (previous is { IsCompleted: false }
-            && await Task.WhenAny(previous, Task.Delay(DispatcherEndTimeout, cancellationToken)).ConfigureAwait(false) != previous)
+            && await Task.WhenAny(previous, Task.Delay(DispatcherEndTimeout, cancellationToken)).ConfigureAwait(false) != previous
+            && !cancellationToken.IsCancellationRequested)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             _logger.LogWarning("[ClaudeCli] The dispatcher of the previous process does not end; starting the next process beside it");
             lock (_dispatcherLock) _dispatcherTask = null;
         }
+
+        // Also when there was nothing to wait for here: before this, the host
+        // waited for the process itself to end.
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Both only now. The chat can have been cleared during the wait, and
         // whoever sees the process run may use the channel.
@@ -2552,8 +2567,11 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
 
         if (init.SessionId is not null)
         {
-            _cliSessionId = init.SessionId;
-            _logger.LogDebug("[ClaudeCli] Session started: {SessionId}", _cliSessionId);
+            lock (_dispatcherLock)
+            {
+                if (!_sessionCleared) _cliSessionId = init.SessionId;
+            }
+            _logger.LogDebug("[ClaudeCli] Session started: {SessionId}", init.SessionId);
         }
 
         // A CLI that predates the list sends none, which reads as no
@@ -4845,7 +4863,11 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
 
     public void ClearHistory()
     {
-        _cliSessionId = null;
+        lock (_dispatcherLock)
+        {
+            _cliSessionId = null;
+            _sessionCleared = true;
+        }
         _cumulativeCostUsd = 0;
         Interlocked.Exchange(ref _sharedInstructionsChecked, 0);
 

@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace VsAgentic.Services.Tests.FakeCli;
 
@@ -20,6 +21,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        var takesLong = false;
         string? line;
         while ((line = Console.In.ReadLine()) is not null)
         {
@@ -45,6 +47,12 @@ internal static class Program
                 Send($$$"""{"type":"system","subtype":"task_notification","task_id":"task-{{{Id}}}","tool_use_id":"step-{{{Id}}}","status":"completed","summary":"Background command \"{{{Command}}}\" completed (exit code 0)"}""");
                 Result();
             }
+            else if (line.Contains("take-long-to-end"))
+            {
+                takesLong = true;
+                Init();
+                Result();
+            }
             else if (line.Contains("tell-resumed"))
             {
                 Init();
@@ -59,6 +67,11 @@ internal static class Program
                     Process.Start(new ProcessStartInfo("ping", "-n 8 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
                 return 3;
             }
+        }
+        if (takesLong)
+        {
+            Init();
+            Thread.Sleep(1500);
         }
         return 0;
     }

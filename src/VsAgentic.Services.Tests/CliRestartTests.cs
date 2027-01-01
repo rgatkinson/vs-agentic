@@ -69,11 +69,13 @@ public sealed class CliRestartTests : IDisposable
         _chat.Dispose();
     }
 
-    private async Task SendAsync(string message, CancellationToken stop = default)
+    private async Task<string> SendAsync(string message, CancellationToken stop = default)
     {
         using var timeout = new CancellationTokenSource(TurnTimeout);
         using var either = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, stop);
-        await foreach (var _ in _chat.SendMessageAsync(message, cancellationToken: either.Token)) { }
+        var reply = "";
+        await foreach (var text in _chat.SendMessageAsync(message, cancellationToken: either.Token)) reply += text;
+        return reply;
     }
 
     private string RunningStep() => _steps.Last(s => s.State == BackgroundStepState.Running).StepId;
@@ -90,7 +92,7 @@ public sealed class CliRestartTests : IDisposable
         await SendAsync("start-task");
         Volatile.Write(ref _holdOn, tasks => tasks.Count == (end == End.StoppedDuringAnEvent ? 1 : 0));
 
-        var turn = Task.CompletedTask;
+        Task turn = Task.CompletedTask;
         if (end == End.Crashed) turn = SendAsync("crash");
         if (end == End.StoppedDuringAnEvent)
         {
@@ -159,8 +161,24 @@ public sealed class CliRestartTests : IDisposable
 
         _chat.ClearHistory();
         _letGo.Set();
-        await turn;
-        Assert.Equal("new conversation", _output.Text);
+        Assert.Equal("new conversation", await turn);
+    }
+
+    [Fact]
+    public async Task A_cleared_chat_does_not_go_by_what_the_old_process_still_says_of_its_session()
+    {
+        await SendAsync("start-task");
+        Volatile.Write(ref _holdOn, tasks => tasks.Count == 1);
+        var held = SendAsync("end-task");
+        Assert.True(_held.Wait(TurnTimeout));
+        // The init event of this turn waits behind the event that is held.
+        var behind = SendAsync("tell-resumed");
+        await Task.Delay(500);
+
+        _chat.ClearHistory();
+        _letGo.Set();
+        await Task.WhenAll(held, behind);
+        Assert.Equal("new conversation", await SendAsync("tell-resumed"));
     }
 
     [Fact]
@@ -177,6 +195,19 @@ public sealed class CliRestartTests : IDisposable
         Assert.Single(_chat.BackgroundTasks);
     }
 
+    // Here the dispatcher is done at once. What takes time is the process itself.
+    [Fact]
+    public async Task Stop_while_the_old_process_still_ends_is_not_an_error()
+    {
+        await SendAsync("take-long-to-end");
+        _chat.ClearHistory();
+
+        using var stop = new CancellationTokenSource(500);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendAsync("start-task", stop.Token));
+        Assert.Empty(_output.Errors);
+        Assert.Empty(_steps);
+    }
+
     [Fact]
     public async Task A_clean_up_that_does_not_end_holds_up_the_next_process_only_for_a_while()
     {
@@ -191,10 +222,8 @@ public sealed class CliRestartTests : IDisposable
     {
         public ConcurrentQueue<string> Errors { get; } = new();
 
-        public string Text { get; private set; } = "";
-
         public void OnStepStarted(OutputItem item) { }
-        public void OnStepUpdated(OutputItem item) => Text += item.Delta;
+        public void OnStepUpdated(OutputItem item) { }
         public void OnStepCompleted(OutputItem item)
         {
             if (item.Status == OutputItemStatus.Error) Errors.Enqueue(item.Title + " " + item.Body);
