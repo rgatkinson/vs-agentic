@@ -13,22 +13,24 @@ written here in the same step in which it happens.
 
 Where we stopped on 2026-12-31:
 
-1. **5 (PR #499) is simplified.** The new version is in
-   [PR 1 of the fork](https://github.com/rgatkinson/vs-agentic/pull/1), from the branch
-   `review/cli-restart`, for Copilot to review. Two reviews there are settled: Stop while the old
-   process still ends, a cleared chat that took up its old session again, and no time limit on the
-   wait any more, as the host ends the events of every process it stops. #499 itself still has the
-   old version. Claude Code proposes to withdraw it and to submit the new one as a fresh PR, because
-   upstream keeps every commit when it merges. When Copilot has nothing more to say, the user runs:
+1. **#495 and the new version of 5** each got one more round of fixes, from Copilot's last points and
+   from two independent reviews by Claude Code. Both are tested, and the fork has them.
+   - #495 stays. It still replaces the file in one step, and its conversations still apply. It has
+     grown: two Visual Studios take turns with a lock file, and each chat has a lock of its own. To
+     do: push the fixes, and see what Copilot says.
+   - 5 (#499) is withdrawn and submitted again, because its design was dropped and its
+     conversations are about code that no longer exists. The new version is one commit on a fresh
+     branch, `fix/start-after-clean-up`. It goes into a new, clean PR inside the fork first, so that
+     Copilot reviews exactly what goes upstream.
+     [PR 1 of the fork](https://github.com/rgatkinson/vs-agentic/pull/1) is closed, not merged. When
+     Copilot has nothing more to say to the new one, the user opens the PR upstream from the same
+     branch, with the title (without "Review only") and the description of the one in the fork:
 
-       git -C C:\github\vs-agentic-pr switch -c fix/start-after-clean-up main
-       git -C C:\github\vs-agentic-pr merge --squash review/cli-restart
+         gh pr create -R adospace/vs-agentic --base main --head rgatkinson:fix/start-after-clean-up
 
-   and commits, pushes and opens the PR, with the title of the fork's PR (without "Review only") and
-   its description. Then #499 is closed with a note that names the new PR, and the fork's PR is
-   closed, not merged.
-2. #494, #496, #497 and #498 have Copilot's approval on their last commit. #495 got one more fix (a
-   file that is only half written is read again); see what Copilot says to that.
+     Then #499 is closed with a note that names the new PR, and the fork's PR is closed, not merged.
+2. #494, #496, #497 and #498 have Copilot's approval on their last commit. All six together merge
+   without a conflict, and their tests pass together (tried in a temporary copy).
 3. **Item 2**, Markdown rendering, is next. The branch `fix/markdown-rendering` exists and is empty.
 
 ## Goal
@@ -63,6 +65,7 @@ items that are still open against the new `main`.
 | 2026-12-31 | From item 2 on, Copilot reviews each change before its PR goes upstream, in a PR inside the fork. See "For each PR" |
 | 2026-12-31 | PR descriptions are complete: what people see, the cause, the change, the tests, and what was measured before and after |
 | 2026-12-31 | 5 is simplified: a start waits for the clean-up of the process before, and no code takes over from a dispatcher that hangs |
+| 2026-12-31 | #499 is withdrawn. Its new version gets a clean review PR in the fork, one commit from `main`, and goes upstream from the same branch |
 
 Still open:
 
@@ -97,7 +100,7 @@ the branch starts at the other branch, and the PR says "Builds on #n. Only the l
 | 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
 | 4 | 20 | Use Chrome browser option | | submitted | `feature/chrome-option` | [497](https://github.com/adospace/vs-agentic/pull/497) |
 | 5 | 9 | Clean-up archives or deletes an open chat | | submitted | `fix/keep-open-chats` | [498](https://github.com/adospace/vs-agentic/pull/498) |
-| 6 | 5 | CLI restart race | brings the fake CLI | submitted; simplified version in review | `fix/cli-restart`, `review/cli-restart` | [499](https://github.com/adospace/vs-agentic/pull/499) |
+| 6 | 5 | CLI restart race | brings the fake CLI | submitted, to be withdrawn; new version in review | `fix/cli-restart` (old), `fix/start-after-clean-up` | [499](https://github.com/adospace/vs-agentic/pull/499) |
 | 7 | 2 | Markdown rendering, with the page tests | brings the page tests | todo | | |
 | 8 | 6 | Chat view comes back when its browser dies | 13 | todo | | |
 | 9 | 10 | Text before a question absorbs the reply | 5, for its test | todo | | |
@@ -131,8 +134,28 @@ To look at again at the end: everything in this table, and the two small fixes i
 and is not sorted by its latest activity). Also two gaps in upstream that #498 does not close: a
 folder written in two ways (`C:\app` and `C:\app\`) gets new rows, and then a second window for an
 open chat; and the clean-up knows nothing of a chat that is open in another Visual Studio. And one
-more gap in upstream, seen twice in live tests: when several processes start their first chat at once
-after an update, they collide while they unpack the MCP helper, and one of them fails to start.
+more gap in upstream, seen several times in live tests: when several processes start their first chat
+at once after an update, they collide while they unpack the MCP helper, and one of them fails to
+start.
+
+Left open by 4, and a little worse than on `main`:
+
+- **A rename or a pin can be undone** by a reply that ends in the same chat while another program
+  keeps the list of sessions open. `UpdateSessionAsync` writes back the whole entry that its caller
+  read before, and now the rename waits for the file. On `main` this happened only if the program did
+  not let others write. The fix is a function that changes the entry in place, but upstream's open
+  PRs #286, #423, #429, #431 and #470 touch the same callers.
+- **A message is given up** when another program keeps the file for more than 10 seconds. `main`
+  saved it if that program let others write. The queue in `EnqueueMessageWrite` could keep it and try
+  again.
+
+Seen in the reviews of 5, and the same on `main`:
+
+- When the CLI crashes in the middle of a turn and a side question starts the next process, the turn
+  ends without saying why.
+- A stop that lands in the middle of a launch shows "Process not started" as an error.
+- `VsAgentic.Console` is not in the solution and does not build, because of two versions of
+  System.Text.Json (NU1107).
 
 Nothing to do: our System.Text.Json update. `main` has the same version in the MCP helper, and
 suppresses the same advisories elsewhere.
@@ -160,14 +183,16 @@ arrive before one frame", goes along once PR #494 is merged, or else in a later 
 **3. "Show more" links.** From `dc7b70f`. `hasTextBelow`, `watchCap`, `thinkingText` in
 `chat-template.html`. Confirmed on `main`'s page by the page tests.
 
-**4. Saved messages lost.** From `9bda744`. `JsonSessionStore.cs` (`WriteTextAsync`,
-`OpenToRead`), the log line in `ChatSessionViewModel.cs`, `SessionSavingTests.cs`. Leave out the
-new entries in `SearchedItemTypes`; they belong to 15 and 16.
+**4. Saved messages lost.** From `9bda744`, much extended in review. `JsonSessionStore.cs`
+(`ChangeListAsync`, `TakeTurnAsync`, `ReadTextAsync`, `WriteTextAsync`, `OpenToRead`, one lock per
+chat in `GetLock`), the log line in `ChatSessionViewModel.cs`, `SessionSavingTests.cs`. Leave out
+the new entries in `SearchedItemTypes`; they belong to 15 and 16.
 
 **5. CLI restart race.** From `1263a9c`, simplified on 2026-12-31. `PrepareStartAsync` in
 `ClaudeCliChatService.cs`, called by `EnsureStartedAsync` in `ClaudeCliProcessHost.cs`; no stop
-touches `_dispatcherTask` any more; `SessionToResume`, which the host asks at the launch;
-`HelperExePath` for the tests; `CliRestartTests.cs`. Brings
+touches `_dispatcherTask` any more; `SessionToResume`, which the host asks at the launch; a `Stop`
+that gives the session up in the same step; no start after `Dispose`; `HelperExePath` for the tests;
+`CliRestartTests.cs`. In Visual Studio nothing calls `ClearHistory`, only the console app. Brings
 `VsAgentic.Services.Tests.FakeCli`, with only what its own tests use.
 
 **6. Browser recovery.** From `99257e3`. `ChatWebView.Browser.cs`, `PageLog.cs`,
@@ -286,11 +311,23 @@ For each test: see it fail on `main` before the change.
    others there, so it should do so here too. If not: "Reviewers", then Copilot, on the page.
    Claude Code reads the review with `gh`, checks every point against the code, fixes what holds
    and says why the rest does not. The user commits and pushes, and can ask Copilot again.
+   When a review changes the design, start over with a fresh branch and a fresh review PR.
 6. That PR is closed and **never merged**: the fork's `main` has to stay the same as upstream's.
 7. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
    change in particular. See "Decisions" for what stays out of it.
 8. The user opens the PR upstream, from the same branch.
 9. Update the status table. Note below where the PR differs from the code on `rgatkinson`.
+
+### What the reviews of 4 and 5 taught
+
+Copilot needed four rounds or more on each, and found something real in every one. Two reviews by
+independent agents then found more, among them that one of our own measurements was wrong. So before
+Copilot sees a change that is about timing, files or several processes:
+
+- Let an independent reviewer read the final code, without our conclusions.
+- Take each part of the fix out, and see a test fail for it.
+- Run the new tests some 20 times, ten at once.
+- Ask of every new wait what else now waits with it.
 
 ### A second working folder
 
@@ -307,8 +344,8 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | # | How the PR differs from `rgatkinson` |
 |---|---|
 | 1 | Same code |
-| 4 | Same code, also after three reviews (never writes into the live file; a read waits for a locked file; a file that is only half written is read again), fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
+| 4 | Same code, also after all reviews, fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
 | 9 | The store and its tests are the same, also after two reviews: the clean-up holds `_openSessionGate`, and takes the open sessions with their folders. In `VsAgenticPackage.cs` the PR takes them from `GetOpenSessions`, the fork from `_openChats`: keep the fork's version |
-| 5 | The fork has the simplified version, as on `review/cli-restart`. Differences: `_taskReader.Clear()` in the clean-up (18); in `CliRestartTests.cs` the header and one more argument of an event; the fake CLI knows more messages; `VsAgentic.Services.Tests.csproj` has its reference in another place. Keep the fork's version of all of these |
+| 5 | The fork has the simplified version, as on `fix/start-after-clean-up`. Differences: `_taskReader.Clear()` in the clean-up (18); in `CliRestartTests.cs` the header and one more argument of an event; the fake CLI knows more messages; `VsAgentic.Services.Tests.csproj` has its reference in another place. Keep the fork's version of all of these |

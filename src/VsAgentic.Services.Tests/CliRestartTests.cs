@@ -27,6 +27,7 @@ public sealed class CliRestartTests : IDisposable
     // For a turn that never ends, which is one of the ways this can fail.
     private static readonly TimeSpan TurnTimeout = TimeSpan.FromSeconds(30);
 
+    private readonly ClaudeCliProcessHost _host;
     private readonly ClaudeCliChatService _chat;
     private readonly Output _output = new();
     private readonly ConcurrentQueue<(string StepId, BackgroundStepState State)> _steps = new();
@@ -55,7 +56,8 @@ public sealed class CliRestartTests : IDisposable
 
     public CliRestartTests()
     {
-        _chat = new ClaudeCliChatService(_options, _output, NewHost(), NullLogger<ClaudeCliChatService>.Instance);
+        _host = NewHost();
+        _chat = new ClaudeCliChatService(_options, _output, _host, NullLogger<ClaudeCliChatService>.Instance);
         _chat.StepBackgroundStateChanged += (stepId, state, _, _, _) => _steps.Enqueue((stepId, state));
         _chat.BackgroundTasksChanged += tasks =>
         {
@@ -185,6 +187,17 @@ public sealed class CliRestartTests : IDisposable
     }
 
     [Fact]
+    public async Task The_conversation_that_follows_a_cleared_one_is_resumed()
+    {
+        await SendAsync("tell-resumed");
+        _chat.ClearHistory();
+        Assert.Equal("new conversation", await SendAsync("tell-resumed"));
+
+        await SendAsync("crash");
+        Assert.Equal("resumed", await SendAsync("tell-resumed"));
+    }
+
+    [Fact]
     public async Task Stop_ends_the_wait_and_is_not_an_error()
     {
         await EndAndHoldAsync(End.Stopped);
@@ -211,6 +224,66 @@ public sealed class CliRestartTests : IDisposable
         Assert.Empty(_steps);
     }
 
+    [Fact]
+    public async Task Stop_just_before_the_message_goes_out_is_not_an_error()
+    {
+        using var stop = new CancellationTokenSource();
+        _chat.MessageStarted += _ => stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendAsync("start-task", stop.Token));
+        Assert.Empty(_output.Errors);
+        Assert.Empty(_steps);
+    }
+
+    [Fact]
+    public async Task No_process_starts_for_a_chat_that_is_closed_during_the_wait()
+    {
+        await EndAndHoldAsync(End.Stopped);
+        var turn = SendAsync("start-task");
+        await Task.Delay(300);
+        Assert.False(turn.IsCompleted);
+
+        _chat.Dispose();
+        _letGo.Set();
+        Assert.Empty(await turn);
+        Assert.False(_host.IsRunning);
+        Assert.Empty(_output.Errors);
+    }
+
+    [Fact]
+    public async Task A_switch_that_changes_during_the_wait_counts_for_the_new_process()
+    {
+        await EndAndHoldAsync(End.Stopped);
+        var turn = SendAsync("start-task");
+        await Task.Delay(300);
+        Assert.False(turn.IsCompleted);
+
+        _chat.ApplyDenyPermissionPrompts(true);
+        _letGo.Set();
+        await turn;
+        Assert.True(_host.PermissionPromptsDenied);
+    }
+
+    // The chat window asks at any time, to know whether Send is on.
+    [Fact]
+    public async Task Whether_a_message_can_queue_can_be_asked_during_a_launch()
+    {
+        var turn = Task.Run(() => SendAsync("start-task"));
+        while (!turn.IsCompleted) _ = _chat.CanQueueMessages;
+        await turn;
+    }
+
+    [Fact]
+    public async Task A_launch_that_fails_does_not_stand_in_the_way_of_the_next_one()
+    {
+        var path = _options.Value.ClaudeCliPath;
+        _options.Value.ClaudeCliPath = Path.Combine(AppContext.BaseDirectory, "no-such-cli.exe");
+        await SendAsync("tell-resumed");
+        Assert.Single(_output.Errors);
+
+        _options.Value.ClaudeCliPath = path;
+        Assert.Equal("new conversation", await SendAsync("tell-resumed"));
+    }
+
     // The last moment at which a chat can be cleared and the start still goes ahead.
     [Fact]
     public async Task A_session_that_is_given_up_just_before_the_launch_is_not_resumed()
@@ -220,16 +293,43 @@ public sealed class CliRestartTests : IDisposable
         host.SessionToResume = () => session;
         await host.EnsureStartedAsync(_ =>
         {
-            session = null;
-            host.Stop();
+            host.Stop(() => session = null);
             return Task.CompletedTask;
         }, CancellationToken.None);
 
+        Assert.Contains("new conversation", await AskIfResumedAsync(host));
+    }
+
+    [Fact]
+    public async Task No_process_starts_while_a_stop_still_gives_up_the_session()
+    {
+        using var host = NewHost();
+        string? session = "s1";
+        host.SessionToResume = () => session;
+        var stop = Task.Run(() => host.Stop(() =>
+        {
+            _held.Set();
+            _letGo.Wait(TurnTimeout);
+            session = null;
+        }));
+        Assert.True(_held.Wait(TurnTimeout));
+
+        var start = Task.Run(() => host.EnsureStartedAsync(_ => Task.CompletedTask, CancellationToken.None));
+        await Task.WhenAny(start, Task.Delay(300));
+        Assert.False(start.IsCompleted);
+
+        _letGo.Set();
+        await Task.WhenAll(stop, start);
+        Assert.Contains("new conversation", await AskIfResumedAsync(host));
+    }
+
+    private static async Task<string> AskIfResumedAsync(ClaudeCliProcessHost host)
+    {
         await host.WriteLineAsync("tell-resumed", CancellationToken.None);
         using var timeout = new CancellationTokenSource(TurnTimeout);
         var said = "";
         while (!said.Contains("\"result\"")) said += (await host.EventReader.ReadAsync(timeout.Token)).GetRawText();
-        Assert.Contains("new conversation", said);
+        return said;
     }
 
     private sealed class Output : IOutputListener

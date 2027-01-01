@@ -48,7 +48,8 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     private readonly ILogger _logger;
 
     // The session to resume. Cleared with the chat, and after that the process that
-    // ran until then does not set it again. Both guarded by _dispatcherLock.
+    // ran until then does not set it again. Both change in one step with the stop or
+    // the launch of a process, and under _dispatcherLock.
     private string? _cliSessionId;
     private bool _sessionCleared;
     private decimal _cumulativeCostUsd;
@@ -188,7 +189,15 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         _options = options.Value;
         _outputListener = outputListener;
         _host = host;
-        _host.SessionToResume = () => _cliSessionId;
+        _host.SessionToResume = () =>
+        {
+            lock (_dispatcherLock)
+            {
+                // The session that this process reports is the chat's.
+                _sessionCleared = false;
+                return _cliSessionId;
+            }
+        };
         _logger = logger;
         _control = NewControlChannel();
 
@@ -259,6 +268,11 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         {
             // Stop, while the start was still waiting. That is not a failure.
             throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            // The chat was closed meanwhile. Nobody is there to see an error.
+            yield break;
         }
         catch (Exception ex)
         {
@@ -379,8 +393,6 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
                 // although the switch is on.
                 lock (_permissionLock) _promptsAtStart = _host.PermissionPromptsDenied;
 
-                // The session that this process reports is the chat's.
-                lock (_dispatcherLock) _sessionCleared = false;
                 _capabilities = CliCapabilities.None;
                 _lastInit = null;
                 lock (_reportedMcpProblems) { _reportedMcpProblems.Clear(); }
@@ -4975,11 +4987,6 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
 
     public void ClearHistory()
     {
-        lock (_dispatcherLock)
-        {
-            _cliSessionId = null;
-            _sessionCleared = true;
-        }
         _cumulativeCostUsd = 0;
         Interlocked.Exchange(ref _sharedInstructionsChecked, 0);
 
@@ -4999,11 +5006,19 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         lock (_runningBackgroundSteps) { _runningBackgroundSteps.Clear(); }
         lock (_tasks) { _tasks.Clear(); _monitorSteps.Clear(); }
 
-        _host.Stop();
+        // In one step, so the next process gets neither the old conversation
+        // nor what was allowed for it, however soon it starts.
+        _host.Stop(() =>
+        {
+            lock (_dispatcherLock)
+            {
+                _cliSessionId = null;
+                _sessionCleared = true;
+            }
+            _host.SessionRules.Forget();
+        });
 
-        // A new conversation: what was allowed for the old one does not carry
-        // over, and nothing has run without prompts in it yet.
-        _host.SessionRules.Forget();
+        // Nothing has run without prompts in the new conversation yet.
         lock (_permissionLock) _ranWithoutPrompts = false;
         // Nor a note a start already prepared for the next message.
         Volatile.Write(ref _promptsBackNote, null);
