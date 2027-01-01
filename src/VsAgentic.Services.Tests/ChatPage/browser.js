@@ -114,6 +114,13 @@ async function tryThePage(results) {
     completeMessage('1');
     check('a reply that streamed in', [['a x', 'b'], 0], [all('.msg-content > ul > li').map(item => item.textContent.trim().replace(/\s+/g, ' ')), all('.streaming-cursor').length]);
 
+    // Nothing is drawn in between, as in a tab that is not shown: the last of them has to win.
+    clearAll();
+    addMessage('1', 'Assistant', message('1', 'Assistant', { Status: 'Pending', IsStreaming: true }));
+    for (const text of ['one', 'one two', 'one two three']) updateContent('1', text);
+    await drawn();
+    check('updates that arrive before one frame', 'one two three', document.querySelector('.msg-content').textContent.trim());
+
     check('no errors in the page', [], pageErrors);
 }
 
