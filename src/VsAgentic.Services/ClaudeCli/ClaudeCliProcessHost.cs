@@ -102,10 +102,10 @@ public sealed class ClaudeCliProcessHost : IDisposable
     internal string? HelperExePath { get; init; }
 
     /// <summary>
-    /// The channel reader the chat service pulls the events of the running
-    /// process from. Null before the first start and after a stop.
+    /// The channel reader the chat service pulls events from. Valid only after
+    /// <see cref="EnsureStartedAsync"/> succeeds.
     /// </summary>
-    public ChannelReader<JsonElement>? EventReader => _stdoutChannel?.Reader;
+    public ChannelReader<JsonElement> EventReader => _stdoutChannel!.Reader;
 
     /// <summary>
     /// Set the session id to resume on the next start. Call before
@@ -116,13 +116,22 @@ public sealed class ClaudeCliProcessHost : IDisposable
         _resumeSessionId = sessionId;
     }
 
-    /// <returns>True when this call started a process, false when one runs already.</returns>
-    public async Task<bool> EnsureStartedAsync(CancellationToken cancellationToken)
+    /// <summary>Starts the process, unless one runs already.</summary>
+    /// <param name="beforeStart">
+    /// Awaited when this call is about to start a process, after the one before
+    /// it has ended.
+    /// </param>
+    /// <param name="cancellationToken">Ends the waiting for the start.</param>
+    /// <returns>True when this call started a process.</returns>
+    public async Task<bool> EnsureStartedAsync(Func<CancellationToken, Task> beforeStart, CancellationToken cancellationToken)
     {
         Task shutdown;
         lock (_lifecycleLock)
         {
             if (IsRunning) return false;
+            // Ends what a process that crashed left running as well. That can
+            // keep the output of the process open, and its events with it.
+            TearDownLocked();
             shutdown = _shutdown;
         }
 
@@ -143,6 +152,8 @@ public sealed class ClaudeCliProcessHost : IDisposable
                     version, CliVersion.PermissionPromptsFlag);
             }
         }
+
+        await beforeStart(cancellationToken).ConfigureAwait(false);
 
         lock (_lifecycleLock)
         {

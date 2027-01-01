@@ -9,6 +9,24 @@ This file lives on the `rgatkinson` branch only. It never goes into a PR branch.
 `git log --oneline -5` on `rgatkinson` and `main`. Keep the tables current: a change of state is
 written here in the same step in which it happens.
 
+## Next
+
+Where we stopped on 2026-12-31:
+
+1. **5 (PR #499) is simplified.** The new version waits for a review by Copilot in a PR inside the
+   fork, from the branch `review/cli-restart`. #499 itself still has the old version. Settle the
+   review there first, with changes on that branch. Then the user brings the result into #499:
+
+       git -C C:\github\vs-agentic-pr switch fix/cli-restart
+       git -C C:\github\vs-agentic-pr restore --source review/cli-restart --staged --worktree .
+
+   and commits and pushes it. #499 gets the title (without "Review only") and the description of the
+   fork's PR, and one comment for its 3 open conversations: the code they are about is gone. The
+   fork's PR is then closed, not merged.
+2. Look whether Copilot has reviewed #495 and #498 again. Their last fixes were pushed after its last
+   reviews.
+3. **Item 2**, Markdown rendering, is next. The branch `fix/markdown-rendering` exists and is empty.
+
 ## Goal
 
 Each change becomes a branch of its own, cut from `main`, without our commit history. If upstream
@@ -40,15 +58,12 @@ items that are still open against the new `main`.
 | 2026-12-31 | Claude Code live-tests each PR where that is possible here: the built code of the branch, with the real CLI or page, beside the same on `main` |
 | 2026-12-31 | From item 2 on, Copilot reviews each change before its PR goes upstream, in a PR inside the fork. See "For each PR" |
 | 2026-12-31 | PR descriptions are complete: what people see, the cause, the change, the tests, and what was measured before and after |
+| 2026-12-31 | 5 is simplified: a start waits for the clean-up of the process before, and no code takes over from a dispatcher that hangs |
 
 Still open:
 
 - **21c**, the option to turn off the default browser: offer it, or keep it?
 - **12**, MessagePack: worth a PR? See the item.
-- **5** (PR #499), second review of `39287b6`, 3 points. Proposal of Claude Code: make it simpler. A
-  start waits until the dispatcher of the old process is done, asked for by the host at the moment
-  it starts the next one, and the code that takes over from a dispatcher that hangs goes. 7 of
-  Copilot's 11 points so far are about that code, for a case the extension cannot get into.
 
 ## Status
 
@@ -78,7 +93,7 @@ the branch starts at the other branch, and the PR says "Builds on #n. Only the l
 | 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
 | 4 | 20 | Use Chrome browser option | | submitted | `feature/chrome-option` | [497](https://github.com/adospace/vs-agentic/pull/497) |
 | 5 | 9 | Clean-up archives or deletes an open chat | | submitted | `fix/keep-open-chats` | [498](https://github.com/adospace/vs-agentic/pull/498) |
-| 6 | 5 | CLI restart race | brings the fake CLI | submitted | `fix/cli-restart` | [499](https://github.com/adospace/vs-agentic/pull/499) |
+| 6 | 5 | CLI restart race | brings the fake CLI | submitted; simplified version in review | `fix/cli-restart`, `review/cli-restart` | [499](https://github.com/adospace/vs-agentic/pull/499) |
 | 7 | 2 | Markdown rendering, with the page tests | brings the page tests | todo | | |
 | 8 | 6 | Chat view comes back when its browser dies | 13 | todo | | |
 | 9 | 10 | Text before a question absorbs the reply | 5, for its test | todo | | |
@@ -143,10 +158,10 @@ arrive before one frame", goes along once PR #494 is merged, or else in a later 
 `OpenToRead`), the log line in `ChatSessionViewModel.cs`, `SessionSavingTests.cs`. Leave out the
 new entries in `SearchedItemTypes`; they belong to 15 and 16.
 
-**5. CLI restart race.** From `1263a9c`. `DispatcherRun`, `TakeLeftovers`, `ReportLeftovers`,
-`WaitForEndedDispatcherAsync` and `StopProcess` in `ClaudeCliChatService.cs`; `HelperExePath` in
-`ClaudeCliProcessHost.cs`; `CliRestartTests.cs`. Brings `VsAgentic.Services.Tests.FakeCli`, with
-only what its own tests use. Mixed in the same file with `_taskReader` (18).
+**5. CLI restart race.** From `1263a9c`, simplified on 2026-12-31. `PrepareStartAsync` in
+`ClaudeCliChatService.cs`, called by `EnsureStartedAsync` in `ClaudeCliProcessHost.cs`; no stop
+touches `_dispatcherTask` any more; `HelperExePath` for the tests; `CliRestartTests.cs`. Brings
+`VsAgentic.Services.Tests.FakeCli`, with only what its own tests use.
 
 **6. Browser recovery.** From `99257e3`. `ChatWebView.Browser.cs`, `PageLog.cs`,
 `ChatWebView.xaml(.cs)`, `sideClosed` in the page, `PageLogTests.cs`. `ParkBrowser` and
@@ -289,4 +304,4 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
 | 9 | The store and its tests are the same, also after two reviews: the clean-up holds `_openSessionGate`, and takes the open sessions with their folders. In `VsAgenticPackage.cs` the PR takes them from `GetOpenSessions`, the fork from `_openChats`: keep the fork's version |
-| 5 | Same code in the service, without `_taskReader.Clear()` (18). `CliRestartTests.cs` checks descriptions, the fork's checks the labels of 18; the fake CLI knows only three messages; `VsAgentic.Services.Tests.csproj` has its reference in a group of its own. Keep the fork's version of all of these. Review of #499: of Copilot's 8 points, 1, 2, 3, 7 and 8 are fixed (done in both places); 4, 5 and 6 are declined, as they need a handler that stalls for 6 s, and the extension's handlers only queue work for the UI thread |
+| 5 | The fork has the simplified version, as on `review/cli-restart`. Differences: `_taskReader.Clear()` in the clean-up (18); in `CliRestartTests.cs` the header and one more argument of an event; the fake CLI knows more messages; `VsAgentic.Services.Tests.csproj` has its reference in another place. Keep the fork's version of all of these |

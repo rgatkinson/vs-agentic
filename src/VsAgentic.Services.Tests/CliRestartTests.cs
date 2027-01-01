@@ -18,25 +18,23 @@ using Xunit;
 namespace VsAgentic.Services.Tests;
 
 /// <summary>
-/// A new CLI process must not lose its background tasks to the clean-up of the
-/// one before it. The processes are real, but it is the fake CLI that runs.
+/// A new CLI process starts only after the one before it is cleaned up. Otherwise
+/// the clean-up takes its background tasks away, or it gets no answer to the
+/// user. The processes are real, but it is the fake CLI that runs.
 /// </summary>
 public sealed class CliRestartTests : IDisposable
 {
-    private const string Label = "command \"npm run dev\" from the main conversation";
-
     // For a turn that never ends, which is one of the ways this can fail.
     private static readonly TimeSpan TurnTimeout = TimeSpan.FromSeconds(30);
 
     private readonly ClaudeCliChatService _chat;
-    private readonly ConcurrentQueue<(string StepId, BackgroundStepState State, string? Text)> _steps = new();
-    private readonly ManualResetEventSlim _newTaskListed = new();
-    private bool _holdCleanUp;
+    private readonly Output _output = new();
+    private readonly ConcurrentQueue<(string StepId, BackgroundStepState State)> _steps = new();
 
-    // For the dispatcher that hangs: it is held in the first list that this
+    // The dispatcher is held in the first list of background tasks that this
     // accepts, until the test lets it go.
-    private Func<IReadOnlyList<BackgroundTask>, bool>? _hangOn;
-    private readonly ManualResetEventSlim _hanging = new();
+    private Func<IReadOnlyList<BackgroundTask>, bool>? _holdOn;
+    private readonly ManualResetEventSlim _held = new();
     private readonly ManualResetEventSlim _letGo = new();
 
     public CliRestartTests()
@@ -55,9 +53,15 @@ public sealed class CliRestartTests : IDisposable
             // The fake CLI starts no MCP server, so none is unpacked into the user's profile.
             HelperExePath = Path.Combine(AppContext.BaseDirectory, "no-helper.exe"),
         };
-        _chat = new ClaudeCliChatService(options, new NoOutput(), host, NullLogger<ClaudeCliChatService>.Instance);
-        _chat.StepBackgroundStateChanged += (stepId, state, summary, _, displayText) => _steps.Enqueue((stepId, state, displayText ?? summary));
-        _chat.BackgroundTasksChanged += OnBackgroundTasksChanged;
+        _chat = new ClaudeCliChatService(options, _output, host, NullLogger<ClaudeCliChatService>.Instance);
+        _chat.StepBackgroundStateChanged += (stepId, state, _, _, _) => _steps.Enqueue((stepId, state));
+        _chat.BackgroundTasksChanged += tasks =>
+        {
+            if (Volatile.Read(ref _holdOn) is not { } holdOn || !holdOn(tasks)) return;
+            Volatile.Write(ref _holdOn, null);
+            _held.Set();
+            _letGo.Wait(TurnTimeout);
+        };
     }
 
     public void Dispose()
@@ -66,140 +70,135 @@ public sealed class CliRestartTests : IDisposable
         _chat.Dispose();
     }
 
-    // The clean-up of a process empties the list first. Holding it there, until
-    // the new process has listed its own task, makes it clear that one away. A
-    // new process that waits for the clean-up lists nothing until the hold ends.
-    private void OnBackgroundTasksChanged(IReadOnlyList<BackgroundTask> tasks)
-    {
-        if (Volatile.Read(ref _hangOn) is { } hangOn && hangOn(tasks))
-        {
-            Volatile.Write(ref _hangOn, null);
-            _hanging.Set();
-            _letGo.Wait(TurnTimeout);
-            return;
-        }
-
-        if (!Volatile.Read(ref _holdCleanUp)) return;
-        if (tasks.Count == 0) _newTaskListed.Wait(TimeSpan.FromSeconds(1));
-        else _newTaskListed.Set();
-    }
-
-    private async Task SendAsync(string message)
+    private async Task SendAsync(string message, CancellationToken stop = default)
     {
         using var timeout = new CancellationTokenSource(TurnTimeout);
-        await foreach (var _ in _chat.SendMessageAsync(message, cancellationToken: timeout.Token)) { }
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, stop);
+        await foreach (var _ in _chat.SendMessageAsync(message, cancellationToken: either.Token)) { }
     }
 
-    private async Task AssertNewProcessKeepsItsTaskAsync(string oldStepId, Task oldDispatcher, bool hangs = false)
+    private string RunningStep() => _steps.Last(s => s.State == BackgroundStepState.Running).StepId;
+
+    public enum End { Stopped, StoppedDuringAnEvent, Crashed }
+
+    /// <summary>
+    /// Starts a background command, ends the process, and holds its dispatcher:
+    /// while it cleans up, or before that while it still reads an event.
+    /// </summary>
+    /// <returns>The turn that the end cut off, if any.</returns>
+    private async Task<Task> EndAndHoldAsync(End end)
     {
         await SendAsync("start-task");
-        var stepId = _steps.Last(s => s.State == BackgroundStepState.Running).StepId;
-        Assert.NotEqual(oldStepId, stepId);
+        Volatile.Write(ref _holdOn, tasks => tasks.Count == (end == End.StoppedDuringAnEvent ? 1 : 0));
 
-        // One that hung goes on only now. Whatever damage the old dispatcher does is done when it ends.
-        if (hangs)
+        var turn = Task.CompletedTask;
+        if (end == End.Crashed) turn = SendAsync("crash");
+        if (end == End.StoppedDuringAnEvent)
         {
-            Assert.False(oldDispatcher.IsCompleted);
-            _letGo.Set();
+            turn = SendAsync("end-task");
+            Assert.True(_held.Wait(TurnTimeout));
         }
-        Assert.Same(oldDispatcher, await Task.WhenAny(oldDispatcher, Task.Delay(TurnTimeout)));
-        Assert.Equal(Label, Assert.Single(_chat.BackgroundTasks).Label);
+        if (end != End.Crashed) _chat.ClearHistory();
+        Assert.True(_held.Wait(TurnTimeout));
+        return turn;
+    }
+
+    private async Task AssertTaskIsKeptAsync(string oldStep)
+    {
+        var step = RunningStep();
+        Assert.NotEqual(oldStep, step);
+        Assert.Equal("npm run dev", Assert.Single(_chat.BackgroundTasks).Description);
 
         await SendAsync("end-task");
-        Assert.Equal(Label, Assert.Single(_chat.BackgroundTasks).Label);
-        Assert.Equal(
-            new (BackgroundStepState, string?)[]
-            {
-                (BackgroundStepState.Running, null),
-                (BackgroundStepState.Completed, $"Background {Label} completed (exit code 0)"),
-            },
-            _steps.Where(s => s.StepId == stepId).Select(s => (s.State, s.Text)));
+        Assert.Equal(new[] { BackgroundStepState.Running, BackgroundStepState.Completed }, _steps.Where(s => s.StepId == step).Select(s => s.State));
     }
 
-    private async Task<string> StartTaskInFirstProcessAsync()
+    [Theory]
+    [InlineData(End.Stopped)]
+    [InlineData(End.StoppedDuringAnEvent)]
+    [InlineData(End.Crashed)]
+    public async Task A_new_process_starts_after_the_clean_up_of_the_old_one(End end)
     {
-        await SendAsync("start-task");
-        Assert.Equal(Label, Assert.Single(_chat.BackgroundTasks).Label);
-        Volatile.Write(ref _holdCleanUp, true);
-        return Assert.Single(_steps).StepId;
-    }
+        var oldTurn = await EndAndHoldAsync(end);
+        var oldStep = RunningStep();
 
-    [Fact]
-    public async Task A_new_process_keeps_its_task_after_the_old_one_was_stopped()
-    {
-        var oldStepId = await StartTaskInFirstProcessAsync();
-        var oldDispatcher = _chat.DispatcherTask!;
-        _chat.ClearHistory();
-        await AssertNewProcessKeepsItsTaskAsync(oldStepId, oldDispatcher);
-    }
+        var turn = SendAsync("start-task");
+        await Task.WhenAny(turn, Task.Delay(1000));
+        Assert.False(turn.IsCompleted);
+        Assert.Equal(oldStep, RunningStep());
 
-    [Fact]
-    public async Task A_new_process_keeps_its_task_after_the_old_one_crashed()
-    {
-        var oldStepId = await StartTaskInFirstProcessAsync();
-        var oldDispatcher = _chat.DispatcherTask!;
-        await SendAsync("crash");
-        await AssertNewProcessKeepsItsTaskAsync(oldStepId, oldDispatcher);
-        Assert.Contains(_steps, s => s.StepId == oldStepId && s.State == BackgroundStepState.Stopped);
-    }
-
-    // The next two: the old dispatcher hangs for longer than a start waits, and
-    // comes back when the new process has a task of its own.
-    [Fact]
-    public async Task A_new_process_keeps_its_task_when_the_clean_up_of_the_old_one_hangs()
-    {
-        _chat.EndedDispatcherTimeout = TimeSpan.FromMilliseconds(300);
-        await SendAsync("start-task");
-        var oldStepId = Assert.Single(_steps).StepId;
-
-        Volatile.Write(ref _hangOn, tasks => tasks.Count == 0);
-        var oldDispatcher = _chat.DispatcherTask!;
-        _chat.ClearHistory();
-        Assert.True(_hanging.Wait(TurnTimeout));
-
-        await AssertNewProcessKeepsItsTaskAsync(oldStepId, oldDispatcher, hangs: true);
-    }
-
-    [Fact]
-    public async Task A_side_question_does_not_wait_for_a_process_that_ended()
-    {
-        _chat.EndedDispatcherTimeout = TimeSpan.FromMilliseconds(300);
-        await SendAsync("start-task");
-        var answer = _chat.AskSideQuestionAsync("Why?", CancellationToken.None);
-        await Task.Delay(300);
-        Assert.False(answer.IsCompleted);
-
-        // The clean-up hangs before it gets to the question.
-        Volatile.Write(ref _hangOn, tasks => tasks.Count == 0);
-        _chat.ClearHistory();
-        Assert.True(_hanging.Wait(TurnTimeout));
-        Assert.False(answer.IsCompleted);
-
-        await SendAsync("start-task");
-        Assert.Same(answer, await Task.WhenAny(answer, Task.Delay(5000)));
-    }
-
-    [Fact]
-    public async Task A_new_process_keeps_its_task_when_the_old_one_hangs_in_an_event()
-    {
-        _chat.EndedDispatcherTimeout = TimeSpan.FromMilliseconds(300);
-        await SendAsync("start-task");
-        var oldStepId = Assert.Single(_steps).StepId;
-
-        Volatile.Write(ref _hangOn, tasks => tasks.Count == 1);
-        var oldTurn = SendAsync("end-task");
-        Assert.True(_hanging.Wait(TurnTimeout));
-        var oldDispatcher = _chat.DispatcherTask!;
-        _chat.ClearHistory();
-
-        await AssertNewProcessKeepsItsTaskAsync(oldStepId, oldDispatcher, hangs: true);
+        _letGo.Set();
+        await turn;
         await oldTurn;
+        await AssertTaskIsKeptAsync(oldStep);
     }
 
-    private sealed class NoOutput : IOutputListener
+    // Nothing is held here. A program that the crashed process started keeps its
+    // output open, so without a new process its events end only after some seconds.
+    [Fact]
+    public async Task A_message_right_after_a_crash_is_answered_at_once()
     {
+        await SendAsync("start-task");
+        var oldStep = RunningStep();
+        var oldTurn = SendAsync("crash-leaving-a-child");
+        await Task.Delay(1000);
+        Assert.False(oldTurn.IsCompleted);
+
+        var turn = SendAsync("start-task");
+        Assert.Same(turn, await Task.WhenAny(turn, Task.Delay(2500)));
+        await oldTurn;
+        await AssertTaskIsKeptAsync(oldStep);
+    }
+
+    [Fact]
+    public async Task A_chat_cleared_during_the_wait_does_not_go_on_with_the_old_conversation()
+    {
+        await EndAndHoldAsync(End.Crashed);
+        var turn = SendAsync("tell-resumed");
+        await Task.Delay(300);
+        Assert.False(turn.IsCompleted);
+
+        _chat.ClearHistory();
+        _letGo.Set();
+        await turn;
+        Assert.Equal("new conversation", _output.Text);
+    }
+
+    [Fact]
+    public async Task Stop_ends_the_wait_and_is_not_an_error()
+    {
+        await EndAndHoldAsync(End.Stopped);
+
+        using var stop = new CancellationTokenSource(500);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendAsync("start-task", stop.Token));
+        Assert.Empty(_output.Errors);
+
+        _letGo.Set();
+        await SendAsync("start-task");
+        Assert.Single(_chat.BackgroundTasks);
+    }
+
+    [Fact]
+    public async Task A_clean_up_that_does_not_end_holds_up_the_next_process_only_for_a_while()
+    {
+        _chat.DispatcherEndTimeout = TimeSpan.FromMilliseconds(300);
+        await EndAndHoldAsync(End.Crashed);
+
+        await SendAsync("start-task");
+        Assert.Single(_chat.BackgroundTasks);
+    }
+
+    private sealed class Output : IOutputListener
+    {
+        public ConcurrentQueue<string> Errors { get; } = new();
+
+        public string Text { get; private set; } = "";
+
         public void OnStepStarted(OutputItem item) { }
-        public void OnStepUpdated(OutputItem item) { }
-        public void OnStepCompleted(OutputItem item) { }
+        public void OnStepUpdated(OutputItem item) => Text += item.Delta;
+        public void OnStepCompleted(OutputItem item)
+        {
+            if (item.Status == OutputItemStatus.Error) Errors.Enqueue(item.Title + " " + item.Body);
+        }
     }
 }

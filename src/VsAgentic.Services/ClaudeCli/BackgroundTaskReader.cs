@@ -20,8 +20,8 @@ namespace VsAgentic.Services.ClaudeCli;
 /// </remarks>
 internal sealed class BackgroundTaskReader
 {
-    // Cleared from another thread when the start of a new process gives up
-    // waiting for the dispatcher of the old one.
+    // Used by the dispatcher of one process at a time, except when a start gave
+    // up waiting for that of the process before: that one can clear it later.
     private readonly object _lock = new object();
 
     // Enough to tell two commands of one agent apart.

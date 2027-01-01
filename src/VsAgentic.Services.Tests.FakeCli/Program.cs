@@ -9,7 +9,8 @@ namespace VsAgentic.Services.Tests.FakeCli;
 /// Plays the claude CLI for the tests that need a process to start and stop.
 /// It speaks as much of stream-json as they use, and a message says what it
 /// does: "start-task" starts a background command, "end-task" ends it, "crash"
-/// exits in the middle of the turn, "narrate" thinks and writes a progress
+/// exits in the middle of the turn ("crash-leaving-a-child" with a program it
+/// started still running), "narrate" thinks and writes a progress
 /// update before a tool call, "narrate-unmarked" does so as a CLI that does
 /// not mark the update, "ask-user" asks two questions between two texts,
 /// "push" asks for permission, "push-and-check" does with another call beside
@@ -25,16 +26,13 @@ internal static class Program
     // Every process has ids of its own, as with the CLI.
     private static readonly string Id = Process.GetCurrentProcess().Id.ToString();
 
-    private static int Main()
+    private static int Main(string[] args)
     {
         string? line;
         while ((line = Console.In.ReadLine()) is not null)
         {
             if (line.Contains("\"control_request\""))
             {
-                // Claude takes its time over a side question: no answer.
-                if (line.Contains("\"side_question\"")) continue;
-
                 var requestId = Regex.Match(line, "\"request_id\"\\s*:\\s*\"([^\"]*)\"").Groups[1].Value;
                 Send($$$"""{"type":"control_response","response":{"subtype":"success","request_id":"{{{requestId}}}","response":{} } }""");
                 continue;
@@ -120,8 +118,18 @@ internal static class Program
                 Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"plan-1","name":"ExitPlanMode","input":{"plan":"1. Do it"}}]}}""");
                 Send("""{"type":"control_request","request_id":"about-plan-1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"1. Do it"},"tool_use_id":"plan-1"}}""");
             }
+            else if (line.Contains("tell-resumed"))
+            {
+                Init();
+                var text = Array.IndexOf(args, "--resume") < 0 ? "new conversation" : "resumed";
+                Send($$$"""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"{{{text}}}"}]}}""");
+                Result();
+            }
             else if (line.Contains("crash"))
             {
+                // A child gets the output as well, and keeps it open for a while.
+                if (line.Contains("crash-leaving-a-child"))
+                    Process.Start(new ProcessStartInfo("ping", "-n 8 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
                 return 3;
             }
         }
