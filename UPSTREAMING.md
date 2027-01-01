@@ -41,34 +41,54 @@ items that are still open against the new `main`.
 Still open:
 
 - **21c**, the option to turn off the default browser: offer it, or keep it?
+- **12**, MessagePack: worth a PR? See the item.
 
 ## Status
 
 States: `todo`, `ready` (in the PR folder, checked, waiting for the user to commit), `submitted`,
-`merged`, `rejected`. The order is a proposal: small and self-contained first.
+`merged`, `rejected`.
+
+The order, decided on 2026-12-31:
+
+Upstream merges in batches of some 10 to 30 PRs, mostly one to two weeks apart (October to
+December; the last one on 2026-12-30). Within a batch the order hardly matters. Between batches
+it does: a PR that needs another one can miss a batch. Hence:
+
+1. What is small and ready, then what loses data (20, 9).
+2. What others need: 5 (for 10, 14, 15, 16), 2 (for 3, 8, 14) and 6 (for 7).
+3. The fixes that need those, and the fixes to solution switches. The latter are cut into four small
+   PRs, as `VsAgenticPackage.cs` is in 34 of upstream's 50 open PRs.
+4. The features, each after the ones that share its code.
+5. Small things that collide with nothing. They can go at any time, to fill a gap.
+
+**When a PR is needed but not merged yet,** the next one can be stacked on it, as upstream does:
+the branch starts at the other branch, and the PR says "Builds on #n. Only the last commit is new".
 
 | Order | # | Change | Needs | State | Branch | PR |
 |---|---|---|---|---|---|---|
 | 1 | 1 | Streamed reply stuck at its first words | | submitted | `fix/streamed-reply` | [494](https://github.com/adospace/vs-agentic/pull/494) |
 | 2 | 4 | Saved messages lost while the file is read | | submitted | `fix/lost-saved-messages` | [495](https://github.com/adospace/vs-agentic/pull/495) |
 | 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
-| 4 | 20 | Use Chrome browser option | | todo | | |
-| 5 | 2 | Markdown rendering, with the page tests | | todo | | |
-| 6 | 3 | "Show more" links with nothing behind them | 2, for its test | todo | | |
-| 7 | 8 | Chat stops following output after a resize | 2, for its test | todo | | |
-| 8 | 12 | MessagePack 2.5.307 | | todo | | |
-| 9 | 9 | Clean-up archives or deletes an open chat | | todo | | |
-| 10 | 21a | "Uncached input" label | | todo | | |
-| 11 | 21b | Mail links with several recipients | | todo | | |
-| 12 | 5 | CLI restart race | brings the fake CLI | todo | | |
-| 13 | 10 | Text before a question absorbs the reply | 5, for its test | todo | | |
-| 14 | 18 | Labels for background commands, strip scrolls | | todo | | |
-| 15 | 14 | Shell commands on one line | 2 and 5, for its tests | todo | | |
-| 16 | 15 | Answers stay in the chat | 5, 10, UI reference | todo | | |
-| 17 | 16 | Progress updates as items of their own | 5 | todo | | |
-| 18 | 6 | Chat view comes back when its browser dies | UI reference | todo | | |
-| 19 | 7 | Right size after a restore from minimized | 6 | todo | | |
-| 20 | 11a-f | Fixes from the solution-switch work | | todo | | |
+| 4 | 20 | Use Chrome browser option | | ready | `feature/chrome-option` | |
+| 5 | 9 | Clean-up archives or deletes an open chat | | todo | | |
+| 6 | 5 | CLI restart race | brings the fake CLI | todo | | |
+| 7 | 2 | Markdown rendering, with the page tests | brings the page tests | todo | | |
+| 8 | 6 | Chat view comes back when its browser dies | 13 | todo | | |
+| 9 | 10 | Text before a question absorbs the reply | 5, for its test | todo | | |
+| 10 | 3 | "Show more" links with nothing behind them | 2, for its test | todo | | |
+| 11 | 8 | Chat stops following output after a resize | 2, for its test | todo | | |
+| 12 | 7 | Right size after a restore from minimized | 6 | todo | | |
+| 13 | 11a+b | Failed opens leak a window and CLI; "Fix in Chat" reaches the wrong chat | | todo | | |
+| 14 | 11c+d | File links and notifications use the chat's own solution | | todo | | |
+| 15 | 11e | A switch closes chats with background tasks | | todo | | |
+| 16 | 11f | List keeps the old sessions when a switch fails | | todo | | |
+| 17 | 18 | Labels for background commands, strip scrolls | | todo | | |
+| 18 | 14 | Shell commands on one line | 18; 2 and 5, for its tests | todo | | |
+| 19 | 16 | Progress updates as items of their own | 5 | todo | | |
+| 20 | 15 | Answers stay in the chat | 5, 10, 13 | todo | | |
+| 21 | 21a | "Uncached input" label | | todo | | |
+| 22 | 21b | Mail links with several recipients | | todo | | |
+| 23 | 12 | MessagePack 2.5.307 | | undecided | | |
 | | 21c | Option to turn off the default browser | | undecided | | |
 
 ## Staying in the fork
@@ -157,7 +177,9 @@ solution name when it notifies, not when the chat opens.
 debugger.
 
 **12. MessagePack.** From `a475fbd`. One `PackageReference` in `VsAgentic.VSExtension.csproj`.
-Check first that a build of `main` still warns about 2.5.198.
+`main` still resolves 2.5.198, but its build gives no warning: the audit covers direct packages
+only. Visual Studio supplies the DLL that runs, so the change fixes nothing at run time. Decide
+whether it is worth a PR.
 
 **13. "Why it asks".** From `12704d3`. `decision_reason` through to the banner, the Bypass texts,
 two tests in `CliPermissionRequestsTests.cs`.
@@ -202,7 +224,7 @@ Upstream's setup is one xUnit project, `VsAgentic.Services.Tests`, for net472. I
 | 8 | To write: a page check that resizes the chat |
 | 10 | To write, with the fake CLI, unless the one in `QuestionAnswerTests.cs` can be cut down to it |
 | 14 | Exist for the description; to write: a page check for the line and the click |
-| 20 | To write: the argument is there when the option is on, and not when it is off |
+| 20 | Written: `ChromeOptionTests.cs` |
 | 11a to 11f | The code is in the extension project, which has no tests. Look for parts that can move to a tested project |
 | 7, 12, 21a | None: a real window on two monitors, a package version, a label |
 
@@ -238,3 +260,4 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | 1 | Same code |
 | 4 | Same code, also after the review of 2026-12-31 (no copy into the live file any more), which was fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
+| 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
