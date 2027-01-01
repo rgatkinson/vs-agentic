@@ -13,26 +13,14 @@ written here in the same step in which it happens.
 
 Where we stopped on 2026-12-31:
 
-1. **#495 and the new version of 5** each got one more round of fixes, from Copilot's last points and
-   from two independent reviews by Claude Code. Both are tested, and the fork has them.
-   - #495 stays. It still replaces the file in one step, and its conversations still apply. It has
-     grown: two Visual Studios take turns with a lock file, and each chat has a lock of its own. To
-     do: push the fixes, and see what Copilot says.
-   - 5 (#499) is withdrawn and submitted again, because its design was dropped and its
-     conversations are about code that no longer exists. The new version is one commit on a fresh
-     branch, `fix/start-after-clean-up`. It goes into a new, clean PR inside the fork first, so that
-     Copilot reviews exactly what goes upstream. When it finds something, the fix is amended into
-     the one commit, and a fresh review PR replaces the old one, which is closed, not merged. That
-     happened to [PR 1](https://github.com/rgatkinson/vs-agentic/pull/1) and
-     [PR 2](https://github.com/rgatkinson/vs-agentic/pull/2) of the fork. When Copilot has nothing
-     more to say to the newest one, the user opens the PR upstream from the same branch, with the
-     title (without "Review only") and the description of the one in the fork:
-
-         gh pr create -R adospace/vs-agentic --base main --head rgatkinson:fix/start-after-clean-up
-
-     Then #499 is closed with a note that names the new PR, and the fork's PR is closed, not merged.
-2. #494, #496, #497 and #498 have Copilot's approval on their last commit. All six together merge
-   without a conflict, and their tests pass together (tried in a temporary copy).
+1. Six PRs are open upstream: #494 to #498 and #500. #500 replaces #499, whose design was dropped. It
+   is one commit, and Copilot approved exactly that commit in
+   [PR 3 of the fork](https://github.com/rgatkinson/vs-agentic/pull/3) before it went upstream.
+   All six together merge without a conflict, and their tests pass together (tried in a temporary
+   copy).
+2. Copilot's last points, three on #495 and one on #500, get an answer instead of a change: each is
+   harmless, or the same on `main`. Copilot finds something in every round, so a PR counts as clean
+   when it has no open conversations.
 3. **Item 2**, Markdown rendering, is next. The branch `fix/markdown-rendering` exists and is empty.
 
 ## Goal
@@ -67,7 +55,7 @@ items that are still open against the new `main`.
 | 2026-12-31 | From item 2 on, Copilot reviews each change before its PR goes upstream, in a PR inside the fork. See "For each PR" |
 | 2026-12-31 | PR descriptions are complete: what people see, the cause, the change, the tests, and what was measured before and after |
 | 2026-12-31 | 5 is simplified: a start waits for the clean-up of the process before, and no code takes over from a dispatcher that hangs |
-| 2026-12-31 | #499 is withdrawn. Its new version gets a clean review PR in the fork, one commit from `main`, and goes upstream from the same branch |
+| 2026-12-31 | #499 is withdrawn and replaced by #500. A change gets a clean review PR in the fork, one commit from `main`, and goes upstream from the same branch |
 
 Still open:
 
@@ -102,7 +90,7 @@ the branch starts at the other branch, and the PR says "Builds on #n. Only the l
 | 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
 | 4 | 20 | Use Chrome browser option | | submitted | `feature/chrome-option` | [497](https://github.com/adospace/vs-agentic/pull/497) |
 | 5 | 9 | Clean-up archives or deletes an open chat | | submitted | `fix/keep-open-chats` | [498](https://github.com/adospace/vs-agentic/pull/498) |
-| 6 | 5 | CLI restart race | brings the fake CLI | submitted, to be withdrawn; new version in review | `fix/cli-restart` (old), `fix/start-after-clean-up` | [499](https://github.com/adospace/vs-agentic/pull/499) |
+| 6 | 5 | CLI restart race | brings the fake CLI | submitted | `fix/start-after-clean-up` | [500](https://github.com/adospace/vs-agentic/pull/500), before that [499](https://github.com/adospace/vs-agentic/pull/499) |
 | 7 | 2 | Markdown rendering, with the page tests | brings the page tests | todo | | |
 | 8 | 6 | Chat view comes back when its browser dies | 13 | todo | | |
 | 9 | 10 | Text before a question absorbs the reply | 5, for its test | todo | | |
@@ -150,6 +138,16 @@ Left open by 4, and a little worse than on `main`:
 - **A message is given up** when another program keeps the file for more than 10 seconds. `main`
   saved it if that program let others write. The queue in `EnqueueMessageWrite` could keep it and try
   again.
+
+- **An empty entry can stay in the list** when another program blocks the list for more than 10
+  seconds while a chat is deleted. Deleting it again works. On `main` the chat stays whole then.
+
+Found while testing 4, a bug of `main`, and worth a PR of its own after #495:
+
+- **A new chat can be deleted in place of an old one.** When the newest chat is deleted, the next new
+  one gets the same number. A second Visual Studio that still lists the old one then deletes the new
+  one, with its messages. Tried with two stores, on `main` and with 4. The fix is a number that is
+  never used again.
 
 Seen in the reviews of 5, and the same on `main`:
 
@@ -313,7 +311,9 @@ For each test: see it fail on `main` before the change.
    others there, so it should do so here too. If not: "Reviewers", then Copilot, on the page.
    Claude Code reads the review with `gh`, checks every point against the code, fixes what holds
    and says why the rest does not. The user commits and pushes, and can ask Copilot again.
-   When a review changes the design, start over with a fresh branch and a fresh review PR.
+   Each fix is amended into the one commit, and a fresh review PR replaces the old one, which is
+   closed: Copilot then reviews the whole change again, and exactly what goes upstream. So 5 went
+   through three of them.
 6. That PR is closed and **never merged**: the fork's `main` has to stay the same as upstream's.
 7. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
    change in particular. See "Decisions" for what stays out of it.
