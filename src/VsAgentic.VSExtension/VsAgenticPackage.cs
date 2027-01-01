@@ -597,14 +597,24 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents, IVsSolut
             var optionsPage = (VsAgenticOptionsPage?)GetDialogPage(typeof(VsAgenticOptionsPage));
             var keepDays = optionsPage?.KeepActivityDays ?? 30;
 
-            // An open chat is in use however old its last turn is. Its row in
-            // the list would not show that it was archived either, and the
-            // next clean-up would delete it.
-            var open = _openChats.Values
-                .Where(c => !c.IsClosed && c.Session.PersistedId.HasValue && SameWorkspace(c.WorkspaceFolder, folder))
-                .Select(c => c.Session.PersistedId!.Value)
-                .ToList();
-            await _sessionStore.PurgeOldSessionsAsync(folder, keepDays, open);
+            // No chat opens meanwhile: one clicked during the clean-up would not be
+            // among the open ones below, and could still be archived or deleted.
+            await _openSessionGate.WaitAsync(DisposalToken);
+            try
+            {
+                // An open chat is in use however old its last turn is. Its row in
+                // the list would not show that it was archived either, and the
+                // next clean-up would delete it.
+                var open = _openChats.Values
+                    .Where(c => !c.IsClosed && c.Session.PersistedId.HasValue && SameWorkspace(c.WorkspaceFolder, folder))
+                    .Select(c => c.Session.PersistedId!.Value)
+                    .ToList();
+                await _sessionStore.PurgeOldSessionsAsync(folder, keepDays, open);
+            }
+            finally
+            {
+                _openSessionGate.Release();
+            }
         }
         catch (Exception ex)
         {

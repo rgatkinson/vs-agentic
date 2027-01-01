@@ -71,8 +71,8 @@ the branch starts at the other branch, and the PR says "Builds on #n. Only the l
 | 2 | 4 | Saved messages lost while the file is read | | submitted | `fix/lost-saved-messages` | [495](https://github.com/adospace/vs-agentic/pull/495) |
 | 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
 | 4 | 20 | Use Chrome browser option | | submitted | `feature/chrome-option` | [497](https://github.com/adospace/vs-agentic/pull/497) |
-| 5 | 9 | Clean-up archives or deletes an open chat | | ready | `fix/keep-open-chats` | |
-| 6 | 5 | CLI restart race | brings the fake CLI | todo | | |
+| 5 | 9 | Clean-up archives or deletes an open chat | | submitted | `fix/keep-open-chats` | [498](https://github.com/adospace/vs-agentic/pull/498) |
+| 6 | 5 | CLI restart race | brings the fake CLI | submitted | `fix/cli-restart` | [499](https://github.com/adospace/vs-agentic/pull/499) |
 | 7 | 2 | Markdown rendering, with the page tests | brings the page tests | todo | | |
 | 8 | 6 | Chat view comes back when its browser dies | 13 | todo | | |
 | 9 | 10 | Text before a question absorbs the reply | 5, for its test | todo | | |
@@ -244,8 +244,8 @@ For each test: see it fail on `main` before the change.
    the temp folder that drives the built code of the branch, and the same with `main`. Ways that
    worked: the chat service with the real `claude.exe` (Git Bash through
    `CLAUDE_CODE_GIT_BASH_PATH`), the page in headless Edge, and a private method of
-   `VsAgenticPackage` on an uninitialized instance, with Visual Studio's own DLLs. Done for 1, 4, 9,
-   13 and 20.
+   `VsAgenticPackage` on an uninitialized instance, with Visual Studio's own DLLs. Done for 1, 4, 5,
+   9, 13 and 20. A race needs help to show: for 5, a handler that holds the old process's clean-up up.
 5. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
    change in particular. See "Decisions" for what stays out of it.
 6. The user reviews, commits, pushes and opens the PR.
@@ -269,4 +269,5 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | 4 | Same code, also after the review of 2026-12-31 (no copy into the live file any more), which was fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
-| 9 | The store is the same. In `VsAgenticPackage.cs` the PR finds the open chats through the session list and `_sessionWindowMap`, the fork through `_openChats`: keep the fork's version |
+| 9 | The store is the same. In `VsAgenticPackage.cs` the PR finds the open chats through the session list and `_sessionWindowMap`, the fork through `_openChats`: keep the fork's version. Review of #498: hold `_openSessionGate` during the clean-up. Done in both places |
+| 5 | Same code in the service, without `_taskReader.Clear()` (18). `CliRestartTests.cs` checks descriptions, the fork's checks the labels of 18; the fake CLI knows only three messages; `VsAgentic.Services.Tests.csproj` has its reference in a group of its own. Keep the fork's version of all of these |
