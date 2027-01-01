@@ -152,6 +152,7 @@ public sealed class CliRestartTests : IDisposable
 
         var turn = SendAsync("start-task");
         Assert.Same(turn, await Task.WhenAny(turn, Task.Delay(2500)));
+        await turn;
         await oldTurn;
         await AssertTaskIsKeptAsync(oldStep);
     }
@@ -298,6 +299,19 @@ public sealed class CliRestartTests : IDisposable
         }, CancellationToken.None);
 
         Assert.Contains("new conversation", await AskIfResumedAsync(host));
+    }
+
+    [Fact]
+    public async Task No_process_starts_for_a_message_that_is_stopped_just_before_the_launch()
+    {
+        using var host = NewHost();
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.EnsureStartedAsync(_ =>
+        {
+            stop.Cancel();
+            return Task.CompletedTask;
+        }, stop.Token));
+        Assert.False(host.IsRunning);
     }
 
     [Fact]

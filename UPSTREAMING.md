@@ -21,10 +21,12 @@ Where we stopped on 2026-12-31:
    - 5 (#499) is withdrawn and submitted again, because its design was dropped and its
      conversations are about code that no longer exists. The new version is one commit on a fresh
      branch, `fix/start-after-clean-up`. It goes into a new, clean PR inside the fork first, so that
-     Copilot reviews exactly what goes upstream.
-     [PR 1 of the fork](https://github.com/rgatkinson/vs-agentic/pull/1) is closed, not merged. When
-     Copilot has nothing more to say to the new one, the user opens the PR upstream from the same
-     branch, with the title (without "Review only") and the description of the one in the fork:
+     Copilot reviews exactly what goes upstream. When it finds something, the fix is amended into
+     the one commit, and a fresh review PR replaces the old one, which is closed, not merged. That
+     happened to [PR 1](https://github.com/rgatkinson/vs-agentic/pull/1) and
+     [PR 2](https://github.com/rgatkinson/vs-agentic/pull/2) of the fork. When Copilot has nothing
+     more to say to the newest one, the user opens the PR upstream from the same branch, with the
+     title (without "Review only") and the description of the one in the fork:
 
          gh pr create -R adospace/vs-agentic --base main --head rgatkinson:fix/start-after-clean-up
 

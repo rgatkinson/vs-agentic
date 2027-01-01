@@ -157,6 +157,7 @@ public sealed class ClaudeCliProcessHost : IDisposable
             // Nobody would stop it any more.
             if (_disposed) throw new ObjectDisposedException(nameof(ClaudeCliProcessHost));
             if (IsRunning) return false;
+            cancellationToken.ThrowIfCancellationRequested();
             _promptsDenied = deny;
             CliTooOldForDenyingPrompts = tooOld;
             StartLocked();
