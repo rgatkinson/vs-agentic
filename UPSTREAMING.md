@@ -13,9 +13,12 @@ written here in the same step in which it happens.
 
 Where we stopped on 2026-12-31:
 
-1. **5 (PR #499) is simplified.** The new version waits for a review by Copilot in a PR inside the
-   fork, from the branch `review/cli-restart`. #499 itself still has the old version. Settle the
-   review there first, with changes on that branch. Then the user brings the result into #499:
+1. **5 (PR #499) is simplified.** The new version is in
+   [PR 1 of the fork](https://github.com/rgatkinson/vs-agentic/pull/1), from the branch
+   `review/cli-restart`, for Copilot to review. #499 itself still has the old version. Copilot's first
+   review there had 2 points, both right and fixed on that branch and in the fork: Stop while the old
+   process still ends, and a cleared chat that took up its old session again. Settle what its next
+   review says there as well. Then the user brings the result into #499:
 
        git -C C:\github\vs-agentic-pr switch fix/cli-restart
        git -C C:\github\vs-agentic-pr restore --source review/cli-restart --staged --worktree .

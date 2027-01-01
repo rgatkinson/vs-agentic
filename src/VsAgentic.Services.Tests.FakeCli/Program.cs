@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace VsAgentic.Services.Tests.FakeCli;
 
@@ -28,6 +29,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        var takesLong = false;
         string? line;
         while ((line = Console.In.ReadLine()) is not null)
         {
@@ -118,6 +120,12 @@ internal static class Program
                 Send("""{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"plan-1","name":"ExitPlanMode","input":{"plan":"1. Do it"}}]}}""");
                 Send("""{"type":"control_request","request_id":"about-plan-1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"1. Do it"},"tool_use_id":"plan-1"}}""");
             }
+            else if (line.Contains("take-long-to-end"))
+            {
+                takesLong = true;
+                Init();
+                Result();
+            }
             else if (line.Contains("tell-resumed"))
             {
                 Init();
@@ -132,6 +140,11 @@ internal static class Program
                     Process.Start(new ProcessStartInfo("ping", "-n 8 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
                 return 3;
             }
+        }
+        if (takesLong)
+        {
+            Init();
+            Thread.Sleep(1500);
         }
         return 0;
     }
