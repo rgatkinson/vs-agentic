@@ -38,6 +38,7 @@ items that are still open against the new `main`.
 | 2026-12-31 | No Claude attribution in PR descriptions. The `Co-Authored-By` line in commit messages stays |
 | 2026-12-31 | PR descriptions leave out the boilerplate that the extension builds, that the unit tests pass, and that nothing was tested by hand. Claude Code still tells the user these |
 | 2026-12-31 | Claude Code live-tests each PR where that is possible here: the built code of the branch, with the real CLI or page, beside the same on `main` |
+| 2026-12-31 | From item 2 on, Copilot reviews each change before its PR goes upstream, in a PR inside the fork. See "For each PR" |
 
 Still open:
 
@@ -46,8 +47,8 @@ Still open:
 
 ## Status
 
-States: `todo`, `ready` (in the PR folder, checked, waiting for the user to commit), `submitted`,
-`merged`, `rejected`.
+States: `todo`, `ready` (in the PR folder, checked, waiting for the user to commit), `in review`
+(a PR inside the fork, for Copilot), `submitted`, `merged`, `rejected`.
 
 The order, decided on 2026-12-31:
 
@@ -246,10 +247,20 @@ For each test: see it fail on `main` before the change.
    `CLAUDE_CODE_GIT_BASH_PATH`), the page in headless Edge, and a private method of
    `VsAgenticPackage` on an uninitialized instance, with Visual Studio's own DLLs. Done for 1, 4, 5,
    9, 13 and 20. A race needs help to show: for 5, a handler that holds the old process's clean-up up.
-5. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
+5. The user reviews the change, commits and pushes it, and opens a PR **inside the fork**, against
+   the fork's `main`, for Copilot to review:
+
+       gh pr create -R rgatkinson/vs-agentic --base main --head <branch> --web
+
+   Copilot reviewed every PR of the user's upstream by itself within minutes, and none of the
+   others there, so it should do so here too. If not: "Reviewers", then Copilot, on the page.
+   Claude Code reads the review with `gh`, checks every point against the code, fixes what holds
+   and says why the rest does not. The user commits and pushes, and can ask Copilot again.
+6. That PR is closed and **never merged**: the fork's `main` has to stay the same as upstream's.
+7. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
    change in particular. See "Decisions" for what stays out of it.
-6. The user reviews, commits, pushes and opens the PR.
-7. Update the status table. Note below where the PR differs from the code on `rgatkinson`.
+8. The user opens the PR upstream, from the same branch.
+9. Update the status table. Note below where the PR differs from the code on `rgatkinson`.
 
 ### A second working folder
 
@@ -270,4 +281,4 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
 | 9 | The store is the same. In `VsAgenticPackage.cs` the PR finds the open chats through the session list and `_sessionWindowMap`, the fork through `_openChats`: keep the fork's version. Review of #498: hold `_openSessionGate` during the clean-up. Done in both places |
-| 5 | Same code in the service, without `_taskReader.Clear()` (18). `CliRestartTests.cs` checks descriptions, the fork's checks the labels of 18; the fake CLI knows only three messages; `VsAgentic.Services.Tests.csproj` has its reference in a group of its own. Keep the fork's version of all of these |
+| 5 | Same code in the service, without `_taskReader.Clear()` (18). `CliRestartTests.cs` checks descriptions, the fork's checks the labels of 18; the fake CLI knows only three messages; `VsAgentic.Services.Tests.csproj` has its reference in a group of its own. Keep the fork's version of all of these. Review of #499: of Copilot's 8 points, 1, 2, 3, 7 and 8 are fixed (done in both places); 4, 5 and 6 are declined, as they need a handler that stalls for 6 s, and the extension's handlers only queue work for the UI thread |
