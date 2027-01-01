@@ -37,23 +37,25 @@ public sealed class CliRestartTests : IDisposable
     private readonly ManualResetEventSlim _held = new();
     private readonly ManualResetEventSlim _letGo = new();
 
+    private readonly IOptions<VsAgenticOptions> _options = Options.Create(new VsAgenticOptions
+    {
+        ClaudeCliPath = Path.Combine(AppContext.BaseDirectory, "fake-claude.exe"),
+        WorkingDirectory = AppContext.BaseDirectory,
+    });
+
+    private ClaudeCliProcessHost NewHost() => new(
+        _options,
+        new PermissionBroker(NullLogger<PermissionBroker>.Instance),
+        new UserQuestionBroker(NullLogger<UserQuestionBroker>.Instance),
+        NullLogger<ClaudeCliProcessHost>.Instance)
+    {
+        // The fake CLI starts no MCP server, so none is unpacked into the user's profile.
+        HelperExePath = Path.Combine(AppContext.BaseDirectory, "no-helper.exe"),
+    };
+
     public CliRestartTests()
     {
-        var options = Options.Create(new VsAgenticOptions
-        {
-            ClaudeCliPath = Path.Combine(AppContext.BaseDirectory, "fake-claude.exe"),
-            WorkingDirectory = AppContext.BaseDirectory,
-        });
-        var host = new ClaudeCliProcessHost(
-            options,
-            new PermissionBroker(NullLogger<PermissionBroker>.Instance),
-            new UserQuestionBroker(NullLogger<UserQuestionBroker>.Instance),
-            NullLogger<ClaudeCliProcessHost>.Instance)
-        {
-            // The fake CLI starts no MCP server, so none is unpacked into the user's profile.
-            HelperExePath = Path.Combine(AppContext.BaseDirectory, "no-helper.exe"),
-        };
-        _chat = new ClaudeCliChatService(options, _output, host, NullLogger<ClaudeCliChatService>.Instance);
+        _chat = new ClaudeCliChatService(_options, _output, NewHost(), NullLogger<ClaudeCliChatService>.Instance);
         _chat.StepBackgroundStateChanged += (stepId, state, _, _, _) => _steps.Enqueue((stepId, state));
         _chat.BackgroundTasksChanged += tasks =>
         {
@@ -209,14 +211,25 @@ public sealed class CliRestartTests : IDisposable
         Assert.Empty(_steps);
     }
 
+    // The last moment at which a chat can be cleared and the start still goes ahead.
     [Fact]
-    public async Task A_clean_up_that_does_not_end_holds_up_the_next_process_only_for_a_while()
+    public async Task A_session_that_is_given_up_just_before_the_launch_is_not_resumed()
     {
-        _chat.DispatcherEndTimeout = TimeSpan.FromMilliseconds(300);
-        await EndAndHoldAsync(End.Crashed);
+        using var host = NewHost();
+        string? session = "s1";
+        host.SessionToResume = () => session;
+        await host.EnsureStartedAsync(_ =>
+        {
+            session = null;
+            host.Stop();
+            return Task.CompletedTask;
+        }, CancellationToken.None);
 
-        await SendAsync("start-task");
-        Assert.Single(_chat.BackgroundTasks);
+        await host.WriteLineAsync("tell-resumed", CancellationToken.None);
+        using var timeout = new CancellationTokenSource(TurnTimeout);
+        var said = "";
+        while (!said.Contains("\"result\"")) said += (await host.EventReader.ReadAsync(timeout.Token)).GetRawText();
+        Assert.Contains("new conversation", said);
     }
 
     private sealed class Output : IOutputListener

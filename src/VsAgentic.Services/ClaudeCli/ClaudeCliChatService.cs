@@ -188,6 +188,7 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
         _options = options.Value;
         _outputListener = outputListener;
         _host = host;
+        _host.SessionToResume = () => _cliSessionId;
         _logger = logger;
         _control = NewControlChannel();
 
@@ -408,37 +409,26 @@ public sealed partial class ClaudeCliChatService : IChatService, ISessionSetupIn
     }
 
     /// <summary>
-    /// How long a start waits for the dispatcher of the process before. That ends
-    /// with its process as a rule, so this is only for one that hangs. Set by
-    /// tests.
-    /// </summary>
-    internal TimeSpan DispatcherEndTimeout { get; set; } = TimeSpan.FromSeconds(10);
-
-    /// <summary>
     /// Called by the host when it is about to start a process. Waits until the
     /// dispatcher of the one before is done. That clears the open turns, the
     /// background tasks and the running steps, which all processes share: beside
     /// a process that already runs, it would take away what belongs to that one.
+    /// The host has ended the events of that process by now, so this is a matter of
+    /// milliseconds. There is no time limit, as there must never be two dispatchers
+    /// at work; Stop ends the wait.
     /// </summary>
     private async Task PrepareStartAsync(CancellationToken cancellationToken)
     {
         Task? previous;
         lock (_dispatcherLock) previous = _dispatcherTask;
-        if (previous is { IsCompleted: false }
-            && await Task.WhenAny(previous, Task.Delay(DispatcherEndTimeout, cancellationToken)).ConfigureAwait(false) != previous
-            && !cancellationToken.IsCancellationRequested)
-        {
-            _logger.LogWarning("[ClaudeCli] The dispatcher of the previous process does not end; starting the next process beside it");
-            lock (_dispatcherLock) _dispatcherTask = null;
-        }
+        if (previous is not null)
+            await Task.WhenAny(previous, Task.Delay(Timeout.Infinite, cancellationToken)).ConfigureAwait(false);
 
         // Also when there was nothing to wait for here: before this, the host
         // waited for the process itself to end.
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Both only now. The chat can have been cleared during the wait, and
-        // whoever sees the process run may use the channel.
-        _host.SetResumeSessionId(_cliSessionId);
+        // Before the process runs: whoever sees it run may use the channel.
         _control = NewControlChannel();
     }
 

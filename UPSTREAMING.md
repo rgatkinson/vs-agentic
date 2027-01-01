@@ -15,19 +15,20 @@ Where we stopped on 2026-12-31:
 
 1. **5 (PR #499) is simplified.** The new version is in
    [PR 1 of the fork](https://github.com/rgatkinson/vs-agentic/pull/1), from the branch
-   `review/cli-restart`, for Copilot to review. #499 itself still has the old version. Copilot's first
-   review there had 2 points, both right and fixed on that branch and in the fork: Stop while the old
-   process still ends, and a cleared chat that took up its old session again. Settle what its next
-   review says there as well. Then the user brings the result into #499:
+   `review/cli-restart`, for Copilot to review. Two reviews there are settled: Stop while the old
+   process still ends, a cleared chat that took up its old session again, and no time limit on the
+   wait any more, as the host ends the events of every process it stops. #499 itself still has the
+   old version. Claude Code proposes to withdraw it and to submit the new one as a fresh PR, because
+   upstream keeps every commit when it merges. When Copilot has nothing more to say, the user runs:
 
-       git -C C:\github\vs-agentic-pr switch fix/cli-restart
-       git -C C:\github\vs-agentic-pr restore --source review/cli-restart --staged --worktree .
+       git -C C:\github\vs-agentic-pr switch -c fix/start-after-clean-up main
+       git -C C:\github\vs-agentic-pr merge --squash review/cli-restart
 
-   and commits and pushes it. #499 gets the title (without "Review only") and the description of the
-   fork's PR, and one comment for its 3 open conversations: the code they are about is gone. The
-   fork's PR is then closed, not merged.
-2. Look whether Copilot has reviewed #495 and #498 again. Their last fixes were pushed after its last
-   reviews.
+   and commits, pushes and opens the PR, with the title of the fork's PR (without "Review only") and
+   its description. Then #499 is closed with a note that names the new PR, and the fork's PR is
+   closed, not merged.
+2. #494, #496, #497 and #498 have Copilot's approval on their last commit. #495 got one more fix (a
+   file that is only half written is read again); see what Copilot says to that.
 3. **Item 2**, Markdown rendering, is next. The branch `fix/markdown-rendering` exists and is empty.
 
 ## Goal
@@ -129,7 +130,9 @@ To look at again at the end: everything in this table, and the two small fixes i
 `SessionListViewModel` that belong to none of 11a to 11f (a reused row keeps its old search hit,
 and is not sorted by its latest activity). Also two gaps in upstream that #498 does not close: a
 folder written in two ways (`C:\app` and `C:\app\`) gets new rows, and then a second window for an
-open chat; and the clean-up knows nothing of a chat that is open in another Visual Studio.
+open chat; and the clean-up knows nothing of a chat that is open in another Visual Studio. And one
+more gap in upstream, seen twice in live tests: when several processes start their first chat at once
+after an update, they collide while they unpack the MCP helper, and one of them fails to start.
 
 Nothing to do: our System.Text.Json update. `main` has the same version in the MCP helper, and
 suppresses the same advisories elsewhere.
@@ -163,7 +166,8 @@ new entries in `SearchedItemTypes`; they belong to 15 and 16.
 
 **5. CLI restart race.** From `1263a9c`, simplified on 2026-12-31. `PrepareStartAsync` in
 `ClaudeCliChatService.cs`, called by `EnsureStartedAsync` in `ClaudeCliProcessHost.cs`; no stop
-touches `_dispatcherTask` any more; `HelperExePath` for the tests; `CliRestartTests.cs`. Brings
+touches `_dispatcherTask` any more; `SessionToResume`, which the host asks at the launch;
+`HelperExePath` for the tests; `CliRestartTests.cs`. Brings
 `VsAgentic.Services.Tests.FakeCli`, with only what its own tests use.
 
 **6. Browser recovery.** From `99257e3`. `ChatWebView.Browser.cs`, `PageLog.cs`,
@@ -303,7 +307,7 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | # | How the PR differs from `rgatkinson` |
 |---|---|
 | 1 | Same code |
-| 4 | Same code, also after two reviews (never writes into the live file; a read waits for a locked file), fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
+| 4 | Same code, also after three reviews (never writes into the live file; a read waits for a locked file; a file that is only half written is read again), fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
 | 9 | The store and its tests are the same, also after two reviews: the clean-up holds `_openSessionGate`, and takes the open sessions with their folders. In `VsAgenticPackage.cs` the PR takes them from `GetOpenSessions`, the fork from `_openChats`: keep the fork's version |
