@@ -606,8 +606,8 @@ public sealed class VsAgenticPackage : AsyncPackage, IVsSolutionEvents, IVsSolut
                 // the list would not show that it was archived either, and the
                 // next clean-up would delete it.
                 var open = _openChats.Values
-                    .Where(c => !c.IsClosed && c.Session.PersistedId.HasValue && SameWorkspace(c.WorkspaceFolder, folder))
-                    .Select(c => c.Session.PersistedId!.Value)
+                    .Where(c => !c.IsClosed && c.Session.PersistedId.HasValue)
+                    .Select(c => (c.WorkspaceFolder, c.Session.PersistedId!.Value))
                     .ToList();
                 await _sessionStore.PurgeOldSessionsAsync(folder, keepDays, open);
             }

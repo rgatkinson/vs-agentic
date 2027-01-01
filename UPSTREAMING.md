@@ -39,11 +39,16 @@ items that are still open against the new `main`.
 | 2026-12-31 | PR descriptions leave out the boilerplate that the extension builds, that the unit tests pass, and that nothing was tested by hand. Claude Code still tells the user these |
 | 2026-12-31 | Claude Code live-tests each PR where that is possible here: the built code of the branch, with the real CLI or page, beside the same on `main` |
 | 2026-12-31 | From item 2 on, Copilot reviews each change before its PR goes upstream, in a PR inside the fork. See "For each PR" |
+| 2026-12-31 | PR descriptions are complete: what people see, the cause, the change, the tests, and what was measured before and after |
 
 Still open:
 
 - **21c**, the option to turn off the default browser: offer it, or keep it?
 - **12**, MessagePack: worth a PR? See the item.
+- **5** (PR #499), second review of `39287b6`, 3 points. Proposal of Claude Code: make it simpler. A
+  start waits until the dispatcher of the old process is done, asked for by the host at the moment
+  it starts the next one, and the code that takes over from a dispatcher that hangs goes. 7 of
+  Copilot's 11 points so far are about that code, for a case the extension cannot get into.
 
 ## Status
 
@@ -104,7 +109,9 @@ the branch starts at the other branch, and the PR says "Builds on #n. Only the l
 
 To look at again at the end: everything in this table, and the two small fixes in
 `SessionListViewModel` that belong to none of 11a to 11f (a reused row keeps its old search hit,
-and is not sorted by its latest activity).
+and is not sorted by its latest activity). Also two gaps in upstream that #498 does not close: a
+folder written in two ways (`C:\app` and `C:\app\`) gets new rows, and then a second window for an
+open chat; and the clean-up knows nothing of a chat that is open in another Visual Studio.
 
 Nothing to do: our System.Text.Json update. `main` has the same version in the MCP helper, and
 suppresses the same advisories elsewhere.
@@ -244,7 +251,8 @@ For each test: see it fail on `main` before the change.
    Then a live test, as far as one is possible without the Visual Studio window: a small program in
    the temp folder that drives the built code of the branch, and the same with `main`. Ways that
    worked: the chat service with the real `claude.exe` (Git Bash through
-   `CLAUDE_CODE_GIT_BASH_PATH`), the page in headless Edge, and a private method of
+   `CLAUDE_CODE_GIT_BASH_PATH`), the page in headless Edge, the extension's `ChatWebView` in a WPF
+   window off the screen, two processes on one session store, and a private method of
    `VsAgenticPackage` on an uninitialized instance, with Visual Studio's own DLLs. Done for 1, 4, 5,
    9, 13 and 20. A race needs help to show: for 5, a handler that holds the old process's clean-up up.
 5. The user reviews the change, commits and pushes it, and opens a PR **inside the fork**, against
@@ -277,8 +285,8 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | # | How the PR differs from `rgatkinson` |
 |---|---|
 | 1 | Same code |
-| 4 | Same code, also after the review of 2026-12-31 (no copy into the live file any more), which was fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
+| 4 | Same code, also after two reviews (never writes into the live file; a read waits for a locked file), fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
-| 9 | The store is the same. In `VsAgenticPackage.cs` the PR finds the open chats through the session list and `_sessionWindowMap`, the fork through `_openChats`: keep the fork's version. Review of #498: hold `_openSessionGate` during the clean-up. Done in both places |
+| 9 | The store and its tests are the same, also after two reviews: the clean-up holds `_openSessionGate`, and takes the open sessions with their folders. In `VsAgenticPackage.cs` the PR takes them from `GetOpenSessions`, the fork from `_openChats`: keep the fork's version |
 | 5 | Same code in the service, without `_taskReader.Clear()` (18). `CliRestartTests.cs` checks descriptions, the fork's checks the labels of 18; the fake CLI knows only three messages; `VsAgentic.Services.Tests.csproj` has its reference in a group of its own. Keep the fork's version of all of these. Review of #499: of Copilot's 8 points, 1, 2, 3, 7 and 8 are fixed (done in both places); 4, 5 and 6 are declined, as they need a handler that stalls for 6 s, and the extension's handlers only queue work for the UI thread |
