@@ -56,7 +56,6 @@ public sealed class ClaudeCliProcessHost : IDisposable
     private Task? _stderrTask;
     private PermissionPipeServer? _pipeServer;
     private ProcessTreeJob? _processTree;
-    private string? _resumeSessionId;
     private string? _mcpConfigTempPath;
     private string? _settingsTempPath;
 
@@ -108,13 +107,11 @@ public sealed class ClaudeCliProcessHost : IDisposable
     public ChannelReader<JsonElement> EventReader => _stdoutChannel!.Reader;
 
     /// <summary>
-    /// Set the session id to resume on the next start. Call before
-    /// <see cref="EnsureStartedAsync"/>.
+    /// Gives the id of the session to resume, or null for a new one. Asked at the
+    /// launch itself, under the lock that <see cref="Stop"/> takes as well. So once
+    /// the session was changed and Stop called, no process resumes the old one.
     /// </summary>
-    public void SetResumeSessionId(string? sessionId)
-    {
-        _resumeSessionId = sessionId;
-    }
+    public Func<string?>? SessionToResume { get; set; }
 
     /// <summary>Starts the process, unless one runs already.</summary>
     /// <param name="beforeStart">
@@ -452,10 +449,11 @@ public sealed class ClaudeCliProcessHost : IDisposable
         // the argument string at embedded newlines, silently dropping
         // everything that follows.  Placing --resume early guarantees it
         // is always parsed correctly even if a future prompt adds newlines.
-        if (!string.IsNullOrEmpty(_resumeSessionId))
+        var sessionId = SessionToResume?.Invoke();
+        if (!string.IsNullOrEmpty(sessionId))
         {
             sb.Append(" --resume ");
-            sb.Append(EscapeArgument(_resumeSessionId!));
+            sb.Append(EscapeArgument(sessionId!));
         }
 
         // Nudge Claude to actually use the AskUserQuestion tool instead of
@@ -807,6 +805,7 @@ public sealed class ClaudeCliProcessHost : IDisposable
         var process = _process;
         var processTree = _processTree;
         var pipeServer = _pipeServer;
+        var events = _stdoutChannel;
         var tempFiles = new[] { _mcpConfigTempPath, _settingsTempPath };
         if (process != null || pipeServer != null || tempFiles.Any(p => p != null))
         {
@@ -815,6 +814,11 @@ public sealed class ClaudeCliProcessHost : IDisposable
             {
                 await previous.ConfigureAwait(false);
                 ShutDown(process, processTree, pipeServer, tempFiles);
+
+                // Whoever reads the events can rely on their end. As a rule the
+                // reader of the output has ended them by now, but not when a
+                // program that outlived the process keeps the output open.
+                events?.Writer.TryComplete();
             });
         }
 
