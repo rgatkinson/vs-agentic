@@ -37,6 +37,7 @@ items that are still open against the new `main`.
 | 2026-12-31 | Each PR brings tests, existing or new, wherever upstream's test setup allows one. See "Tests" |
 | 2026-12-31 | No Claude attribution in PR descriptions. The `Co-Authored-By` line in commit messages stays |
 | 2026-12-31 | PR descriptions leave out the boilerplate that the extension builds, that the unit tests pass, and that nothing was tested by hand. Claude Code still tells the user these |
+| 2026-12-31 | Claude Code live-tests each PR where that is possible here: the built code of the branch, with the real CLI or page, beside the same on `main` |
 
 Still open:
 
@@ -69,8 +70,8 @@ the branch starts at the other branch, and the PR says "Builds on #n. Only the l
 | 1 | 1 | Streamed reply stuck at its first words | | submitted | `fix/streamed-reply` | [494](https://github.com/adospace/vs-agentic/pull/494) |
 | 2 | 4 | Saved messages lost while the file is read | | submitted | `fix/lost-saved-messages` | [495](https://github.com/adospace/vs-agentic/pull/495) |
 | 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | submitted | `feature/permission-reason` | [496](https://github.com/adospace/vs-agentic/pull/496) |
-| 4 | 20 | Use Chrome browser option | | ready | `feature/chrome-option` | |
-| 5 | 9 | Clean-up archives or deletes an open chat | | todo | | |
+| 4 | 20 | Use Chrome browser option | | submitted | `feature/chrome-option` | [497](https://github.com/adospace/vs-agentic/pull/497) |
+| 5 | 9 | Clean-up archives or deletes an open chat | | ready | `fix/keep-open-chats` | |
 | 6 | 5 | CLI restart race | brings the fake CLI | todo | | |
 | 7 | 2 | Markdown rendering, with the page tests | brings the page tests | todo | | |
 | 8 | 6 | Chat view comes back when its browser dies | 13 | todo | | |
@@ -149,8 +150,9 @@ in a test app on a 100% and a 125% monitor when it was written. No automated tes
 **8. Follows output after a resize.** From `6ff7b25`. `seenWidth`/`seenHeight` in the page.
 
 **9. Clean-up and open chats.** From `1263a9c`. The `openSessionIds` parameter of
-`PurgeOldSessionsAsync`, `SessionPurgeTests.cs`. Our caller reads `_openChats`; on `main` use
-`_chatWindows`, as `GetOpenSessions` does.
+`PurgeOldSessionsAsync`, `SessionPurgeTests.cs`. Our caller reads `_openChats`. On `main` the
+caller takes the rows of the list that are in `_sessionWindowMap`: `_chatWindows` does not have a
+chat yet whose window is still coming up.
 
 **10. Text before a question.** From `9bda744`. In `HandleToolUseBlockAsync`, the three
 `Finalize...Item` calls move above the `AskUserQuestion` return. Without that, the reply lands in
@@ -238,6 +240,12 @@ For each test: see it fail on `main` before the change.
    "Tests"). No version bump, and nothing from this file.
 4. `dotnet build src/VsAgentic.slnx -c Release` and `dotnet test src/VsAgentic.slnx`, and the
    sections of the checklist in `CONTRIBUTING.md` that the change touches.
+   Then a live test, as far as one is possible without the Visual Studio window: a small program in
+   the temp folder that drives the built code of the branch, and the same with `main`. Ways that
+   worked: the chat service with the real `claude.exe` (Git Bash through
+   `CLAUDE_CODE_GIT_BASH_PATH`), the page in headless Edge, and a private method of
+   `VsAgenticPackage` on an uninitialized instance, with Visual Studio's own DLLs. Done for 1, 4, 9,
+   13 and 20.
 5. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
    change in particular. See "Decisions" for what stays out of it.
 6. The user reviews, commits, pushes and opens the PR.
@@ -261,3 +269,4 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 | 4 | Same code, also after the review of 2026-12-31 (no copy into the live file any more), which was fixed in both places. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
 | 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
 | 20 | Same code, plus `ChromeOptionTests.cs`, for which `BuildArguments` is internal. The fork gets both from the merge |
+| 9 | The store is the same. In `VsAgenticPackage.cs` the PR finds the open chats through the session list and `_sessionWindowMap`, the fork through `_openChats`: keep the fork's version |
