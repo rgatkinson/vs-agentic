@@ -36,6 +36,7 @@ items that are still open against the new `main`.
 | 2026-12-31 | No issues, just the PRs |
 | 2026-12-31 | Each PR brings tests, existing or new, wherever upstream's test setup allows one. See "Tests" |
 | 2026-12-31 | No Claude attribution in PR descriptions. The `Co-Authored-By` line in commit messages stays |
+| 2026-12-31 | PR descriptions leave out the boilerplate that the extension builds, that the unit tests pass, and that nothing was tested by hand. Claude Code still tells the user these |
 
 Still open:
 
@@ -49,8 +50,8 @@ States: `todo`, `ready` (in the PR folder, checked, waiting for the user to comm
 | Order | # | Change | Needs | State | Branch | PR |
 |---|---|---|---|---|---|---|
 | 1 | 1 | Streamed reply stuck at its first words | | submitted | `fix/streamed-reply` | [494](https://github.com/adospace/vs-agentic/pull/494) |
-| 2 | 4 | Saved messages lost while the file is read | | ready | `fix/lost-saved-messages` | |
-| 3 | 13 | "Why it asks" on the permission banner | UI reference | todo | | |
+| 2 | 4 | Saved messages lost while the file is read | | submitted | `fix/lost-saved-messages` | [495](https://github.com/adospace/vs-agentic/pull/495) |
+| 3 | 13 | "Why it asks" on the permission banner | brings the UI reference | ready | `feature/permission-reason` | |
 | 4 | 20 | Use Chrome browser option | | todo | | |
 | 5 | 2 | Markdown rendering, with the page tests | | todo | | |
 | 6 | 3 | "Show more" links with nothing behind them | 2, for its test | todo | | |
@@ -184,8 +185,8 @@ take a mail link with several recipients. Add it to upstream's `ToOpenableUri` a
 tests. **21c.** From `03bd799`, `ChatWebView.OpenWebLinksInDefaultBrowser`.
 
 **UI reference.** `VsAgentic.Services.Tests.csproj` references `VsAgentic.UI` and drops the linked
-`DispatcherOrder.cs`; `VsAgentic.UI.csproj` gets `InternalsVisibleTo`. The first PR that needs it
-brings it.
+`DispatcherOrder.cs`; `VsAgentic.UI.csproj` gets `InternalsVisibleTo`, which the dispatcher tests then need. 13
+brings it. 6 and 15 need it too: if 13 is not merged by then, they bring it themselves.
 
 ## Tests
 
@@ -215,8 +216,8 @@ For each test: see it fail on `main` before the change.
    "Tests"). No version bump, and nothing from this file.
 4. `dotnet build src/VsAgentic.slnx -c Release` and `dotnet test src/VsAgentic.slnx`, and the
    sections of the checklist in `CONTRIBUTING.md` that the change touches.
-5. Claude Code drafts the PR text as upstream writes them: what was wrong, the change, what was
-   verified, and what was not tested by hand.
+5. Claude Code drafts the PR text: what was wrong, the change, and what was verified for this
+   change in particular. See "Decisions" for what stays out of it.
 6. The user reviews, commits, pushes and opens the PR.
 7. Update the status table. Note below where the PR differs from the code on `rgatkinson`.
 
@@ -236,3 +237,4 @@ changed in review, expect a conflict, and take upstream's version unless this ta
 |---|---|
 | 1 | Same code |
 | 4 | Same code. `SessionSavingTests.cs` has no header there, so git reports that file as added on both sides: keep either one |
+| 13 | Same code. In `VsAgentic.Services.Tests.csproj` the fork also references the fake CLI and words a comment differently: keep the fork's version |
